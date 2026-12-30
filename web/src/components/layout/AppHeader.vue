@@ -7,6 +7,7 @@ import { useUserStore } from '@/stores/user'
 import { useTagsStore } from '@/stores/tags'
 import { useFolderTreeStore } from '@/stores/folderTree'
 import { useUploadStore } from '@/stores/upload'
+import { useChatStore } from '@/stores/chat'
 import { filterAdminSections } from '@/utils/adminSections'
 import Icon from '@/components/common/Icon.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
@@ -25,6 +26,7 @@ const user = useUserStore()
 const tagsStore = useTagsStore()
 const folderTree = useFolderTreeStore()
 const upload = useUploadStore()
+const chatStore = useChatStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -47,6 +49,9 @@ function toggleSidebar() {
 const isFilesApp = computed(() => route.meta?.app === 'files')
 const isNotesApp = computed(() => route.meta?.app === 'notes')
 const noteAvailable = computed(() => user.hasPermission('note:read'))
+// 聊天入口位于便签之后：需超级管理员开启聊天总开关（chat_enabled）且具备 chat:read 权限
+const isChatApp = computed(() => route.meta?.app === 'chat')
+const chatAvailable = computed(() => user.chatEnabled && user.hasPermission('chat:read'))
 
 const adminPath = computed(() => {
   const first = filterAdminSections((permission) => user.hasPermission(permission))[0]
@@ -89,6 +94,7 @@ async function handleLogout() {
     tagsStore.reset()
     folderTree.reset()
     upload.reset()
+    chatStore.reset()
     await router.replace('/login')
   } finally {
     loggingOut.value = false
@@ -150,6 +156,29 @@ async function handleLogout() {
           <Icon name="note" :size="20" />
           <span
             v-if="isNotesApp"
+            class="absolute inset-x-2 bottom-0 h-[3px] rounded-t-sm bg-primary-content"
+          ></span>
+        </RouterLink>
+        <RouterLink
+          v-if="chatAvailable"
+          to="/chat"
+          v-tooltip="'聊天'"
+          class="relative flex h-full w-11 items-center justify-center transition-colors"
+          :class="appEntryClass(isChatApp)"
+          aria-label="聊天"
+          :aria-current="isChatApp ? 'page' : undefined"
+        >
+          <span class="relative inline-flex">
+            <Icon name="chat" :size="20" />
+            <span
+              v-if="chatStore.unreadTotal > 0"
+              class="absolute -top-1.5 -right-2 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-error px-1 text-[10px] leading-none font-semibold text-error-content"
+            >
+              {{ chatStore.unreadTotal > 99 ? '99+' : chatStore.unreadTotal }}
+            </span>
+          </span>
+          <span
+            v-if="isChatApp"
             class="absolute inset-x-2 bottom-0 h-[3px] rounded-t-sm bg-primary-content"
           ></span>
         </RouterLink>

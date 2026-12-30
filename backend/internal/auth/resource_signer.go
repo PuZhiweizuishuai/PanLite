@@ -297,3 +297,25 @@ func (s *ResourceSigner) VerifyNoteFile(userID, fileID uint64, sig string) bool 
 	want := s.noteFileSig(userID, fileID)
 	return len(want) == len(sig) && hmac.Equal([]byte(want), []byte(sig))
 }
+
+// ---------- 聊天文件消息稳定签名（<img>/<a> 无法携带 Bearer，凭 uid + sig 访问） ----------
+
+func (s *ResourceSigner) chatFileSig(userID, fileID uint64) string {
+	mac := hmac.New(sha256.New, s.secret)
+	_, _ = fmt.Fprintf(mac, "chat-file:%d:%d", userID, fileID)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// SignChatFile 为聊天文件消息签发稳定签名（与便签 / 预览签名用途隔离；下载时仍校验会话成员身份）。
+func (s *ResourceSigner) SignChatFile(userID, fileID uint64) string {
+	return s.chatFileSig(userID, fileID)
+}
+
+// VerifyChatFile 校验聊天文件消息稳定签名（常量时间比较）。
+func (s *ResourceSigner) VerifyChatFile(userID, fileID uint64, sig string) bool {
+	if userID == 0 || fileID == 0 || sig == "" {
+		return false
+	}
+	want := s.chatFileSig(userID, fileID)
+	return len(want) == len(sig) && hmac.Equal([]byte(want), []byte(sig))
+}

@@ -122,6 +122,8 @@ func run() error {
 		stopTasks()
 		srv.Services().Tasks.Stop()
 	}()
+	// 退出时关闭全部聊天 WebSocket 连接
+	defer srv.Services().Chat.Close()
 
 	httpServer := &http.Server{
 		Addr:              addr,

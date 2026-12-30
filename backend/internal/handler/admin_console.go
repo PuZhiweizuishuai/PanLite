@@ -51,6 +51,7 @@ type updateSettingsRequest struct {
 	MailPassword           *string `json:"mail_password"`
 	MailFrom               *string `json:"mail_from"`
 	MailSSL                *bool   `json:"mail_ssl"`
+	ChatEnabled            *bool   `json:"chat_enabled"`
 }
 
 // UpdateSettings PUT /api/v1/admin/settings：更新系统设置（热生效，需 setting:manage）。
@@ -82,6 +83,7 @@ func (h *AdminHandler) UpdateSettings(c *gin.Context) {
 		MailPassword:           req.MailPassword,
 		MailFrom:               req.MailFrom,
 		MailSSL:                req.MailSSL,
+		ChatEnabled:            req.ChatEnabled,
 	})
 	if err != nil {
 		response.Fail(c, err)

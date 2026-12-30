@@ -64,7 +64,11 @@ func (s *UserService) Profile(ctx context.Context, userID uint64) (*Profile, err
 	if err != nil {
 		return nil, err
 	}
-	return buildProfile(u, roles, perms), nil
+	profile := buildProfile(u, roles, perms)
+	if s.settings != nil {
+		profile.ChatEnabled = s.settings.ChatEnabled(ctx)
+	}
+	return profile, nil
 }
 
 func buildProfile(u *model.User, roles []model.Role, perms []auth.Permission) *Profile {

@@ -2,7 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { ADMIN_SECTIONS } from '@/utils/adminSections'
 
-// 路由表见 docs/05 §2：登录 / 个人设置 / 管理后台（用户与角色）、文件 / 最近 / 收藏 / 标签 / 回收站、分享 / 共享给我 / 便签 / 公开分享落地页
+// 路由表见 docs/05 §2：登录 / 个人设置 / 管理后台（用户与角色）、文件 / 最近 / 收藏 / 标签 / 回收站、分享 / 共享给我 / 便签 / 聊天 / 公开分享落地页
 const routes = [
   {
     path: '/s/:token',
@@ -86,6 +86,12 @@ const routes = [
         name: 'notes',
         component: () => import('@/views/NotesView.vue'),
         meta: { title: '便签', requiresAuth: true, app: 'notes' },
+      },
+      {
+        path: 'chat',
+        name: 'chat',
+        component: () => import('@/views/ChatView.vue'),
+        meta: { title: '聊天', requiresAuth: true, app: 'chat' },
       },
       {
         path: 'privacy',

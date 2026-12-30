@@ -178,8 +178,17 @@ func TestRBACRolePermissionsCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(userPerms) != 6 {
-		t.Fatalf("user 默认权限数 = %d, want 6", len(userPerms))
+	if len(userPerms) != 9 {
+		t.Fatalf("user 默认权限数 = %d, want 9", len(userPerms))
+	}
+	var hasChat bool
+	for _, p := range userPerms {
+		if p.Key() == "chat:read" {
+			hasChat = true
+		}
+	}
+	if !hasChat {
+		t.Fatal("user 默认权限应包含 chat:read")
 	}
 	guestPerms, err := rbac.GetRolePermissions(model.RoleGuest)
 	if err != nil {

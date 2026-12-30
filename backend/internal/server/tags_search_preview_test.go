@@ -307,6 +307,10 @@ func TestPreviewURLContentAndSignedRaw(t *testing.T) {
 	if rawRec.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("raw missing nosniff")
 	}
+	// 内联预览需允许同源 iframe（PDF 预览），不得沿用全局 DENY
+	if got := rawRec.Header().Get("X-Frame-Options"); got != "SAMEORIGIN" {
+		t.Fatalf("raw X-Frame-Options = %q, want SAMEORIGIN", got)
+	}
 
 	// 签名篡改 / 过期 / 用户篡改 → 401 10001
 	tampered := strings.Replace(preview.URL, "sig=", "sig=x", 1)

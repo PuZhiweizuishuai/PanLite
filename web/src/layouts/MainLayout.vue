@@ -6,6 +6,7 @@ import { useUIStore } from '@/stores/ui'
 import { useUserStore } from '@/stores/user'
 import { useTagsStore } from '@/stores/tags'
 import { useStoragesStore } from '@/stores/storages'
+import { useChatStore } from '@/stores/chat'
 import Icon from '@/components/common/Icon.vue'
 import AppHeader from '@/components/layout/AppHeader.vue'
 import FolderTreeNav from '@/components/file/FolderTreeNav.vue'
@@ -22,6 +23,7 @@ const ui = useUIStore()
 const user = useUserStore()
 const tagsStore = useTagsStore()
 const storages = useStoragesStore()
+const chatStore = useChatStore()
 const route = useRoute()
 
 const showFilesSidebar = computed(() => route.meta?.app === 'files')
@@ -101,8 +103,16 @@ onMounted(() => {
   if (user.isAuthenticated) {
     tagsStore.load()
     storages.load()
+    // 聊天总开关开启且具备权限时：初始化会话列表与 WebSocket（全局维持，顶栏可显示未读角标）
+    if (user.chatEnabled && user.hasPermission('chat:read')) {
+      chatStore.loadConversations()
+      chatStore.ensureConnected()
+    }
   }
   window.addEventListener('keydown', onKeydown)
+  // 网络恢复 / 标签页重新可见时立即恢复聊天连接（不等退避定时器）
+  window.addEventListener('online', onChatResume)
+  document.addEventListener('visibilitychange', onChatResume)
 })
 
 watch(
@@ -114,13 +124,23 @@ watch(
 watch(
   () => user.isAuthenticated,
   (authed) => {
-    if (authed) storages.load()
-    else storages.reset()
+    if (authed) {
+      storages.load()
+      if (user.chatEnabled && user.hasPermission('chat:read')) {
+        chatStore.loadConversations()
+        chatStore.ensureConnected()
+      }
+    } else {
+      storages.reset()
+      chatStore.reset()
+    }
   },
 )
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('online', onChatResume)
+  document.removeEventListener('visibilitychange', onChatResume)
 })
 
 // 窄屏抽屉：切换路由、回到桌面宽度或按 Esc 时自动收起
@@ -134,6 +154,13 @@ watch(isDesktop, (desktop) => {
 
 function onKeydown(e) {
   if (e.key === 'Escape' && ui.mobileSidebarOpen) ui.closeMobileSidebar()
+}
+
+function onChatResume() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  if (user.isAuthenticated && user.chatEnabled && user.hasPermission('chat:read')) {
+    chatStore.resume()
+  }
 }
 </script>
 

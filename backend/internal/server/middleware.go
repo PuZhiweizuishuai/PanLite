@@ -59,7 +59,7 @@ func newRequestID() string {
 func SecurityHeaders() gin.HandlerFunc {
 	const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
 		"img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; " +
-		"connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; " +
+		"connect-src 'self' ws: wss:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; " +
 		"form-action 'self'; frame-ancestors 'self'"
 	return func(c *gin.Context) {
 		h := c.Writer.Header()

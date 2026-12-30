@@ -45,6 +45,8 @@ type Profile struct {
 	UserDTO
 	Roles       []RoleBrief `json:"roles"`
 	Permissions []string    `json:"permissions"` // 形如 "file:read"
+	// ChatEnabled 即时聊天功能总开关（前端据此显示 / 隐藏顶栏聊天入口）。
+	ChatEnabled bool `json:"chat_enabled"`
 }
 
 // AuthResult 是注册 / 登录 / 刷新后的令牌与用户信息。

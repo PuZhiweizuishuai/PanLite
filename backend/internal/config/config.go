@@ -33,6 +33,7 @@ type Config struct {
 	Mail     MailConfig     `mapstructure:"mail"`
 	Security SecurityConfig `mapstructure:"security"`
 	IPDB     IPDBConfig     `mapstructure:"ipdb"`
+	Chat     ChatConfig     `mapstructure:"chat"`
 
 	// Source 记录实际加载的配置文件路径；使用内置默认值或文件不存在时为空。
 	Source string `mapstructure:"-"`
@@ -203,6 +204,26 @@ type IPDBConfig struct {
 	Path string `mapstructure:"path"`
 }
 
+// ChatConfig 即时聊天配置（M8 文本聊天；docs/12 §7.7）。
+// enabled 为默认值，管理后台保存 chat.enabled 设置后以数据库设置为准（热生效）。
+type ChatConfig struct {
+	// Enabled 聊天总开关默认值（默认关闭；超管可在管理后台开启）。
+	Enabled bool `mapstructure:"enabled"`
+	// MaxMeshParticipants 音视频 mesh 通话人数上限（M9 使用，预留）。
+	MaxMeshParticipants int `mapstructure:"max_mesh_participants"`
+	// MessageRetentionDays 消息保留天数（0 = 永久保留）。
+	MessageRetentionDays int `mapstructure:"message_retention_days"`
+	WS                   ChatWSConfig `mapstructure:"ws"`
+}
+
+// ChatWSConfig WebSocket 长连接配置。
+type ChatWSConfig struct {
+	// MaxConnectionsPerUser 每用户最大并发连接数（超限踢最旧连接）。
+	MaxConnectionsPerUser int `mapstructure:"max_connections_per_user"`
+	// SendRateQPS 每用户消息发送速率上限（条 / 秒，令牌桶）。
+	SendRateQPS int `mapstructure:"send_rate_qps"`
+}
+
 // Default 返回与 config.yml 一致的默认配置。
 func Default() *Config {
 	return &Config{
@@ -311,6 +332,15 @@ func Default() *Config {
 		},
 		IPDB: IPDBConfig{
 			Path: "ipdata/ip2region_v4.xdb",
+		},
+		Chat: ChatConfig{
+			Enabled:              false,
+			MaxMeshParticipants:  4,
+			MessageRetentionDays: 0,
+			WS: ChatWSConfig{
+				MaxConnectionsPerUser: 5,
+				SendRateQPS:           10,
+			},
 		},
 	}
 }
@@ -453,6 +483,9 @@ func (c *Config) Validate() error {
 		rl.FailureWindowSeconds < 0 || rl.LockBaseSeconds < 0 || rl.LockMaxSeconds < 0 {
 		return errors.New("配置校验失败: server.rate_limit 的失败锁定参数不能为负数")
 	}
+	if c.Chat.MessageRetentionDays < 0 || c.Chat.WS.MaxConnectionsPerUser < 0 || c.Chat.WS.SendRateQPS < 0 {
+		return errors.New("配置校验失败: chat 的消息保留天数 / WS 连接数 / 发送速率不能为负数")
+	}
 	return nil
 }
 
@@ -570,4 +603,11 @@ func bindDefaults(v *viper.Viper, d *Config) {
 	// security
 	v.SetDefault("security.master_key", d.Security.MasterKey)
 	v.SetDefault("security.trusted_proxies", d.Security.TrustedProxies)
+
+	// chat
+	v.SetDefault("chat.enabled", d.Chat.Enabled)
+	v.SetDefault("chat.max_mesh_participants", d.Chat.MaxMeshParticipants)
+	v.SetDefault("chat.message_retention_days", d.Chat.MessageRetentionDays)
+	v.SetDefault("chat.ws.max_connections_per_user", d.Chat.WS.MaxConnectionsPerUser)
+	v.SetDefault("chat.ws.send_rate_qps", d.Chat.WS.SendRateQPS)
 }

@@ -119,13 +119,26 @@ func TestOpenAndMigrateSQLite(t *testing.T) {
 		t.Fatal("login_logs.idx_login_logs_user_created_at should exist after migration")
 	}
 
+	// 000015_chat：即时聊天会话 / 成员 / 消息表
+	for _, table := range []string{"conversations", "conversation_members", "messages"} {
+		if !db.Migrator().HasTable(table) {
+			t.Fatalf("%s table should exist after migration", table)
+		}
+	}
+	if !db.Migrator().HasIndex("conversations", "idx_conversations_pair_key") {
+		t.Fatal("conversations.idx_conversations_pair_key should exist after migration")
+	}
+	if !db.Migrator().HasIndex("messages", "idx_messages_client_msg") {
+		t.Fatal("messages.idx_messages_client_msg should exist after migration")
+	}
+
 	var version int
 	var dirty bool
 	if err := sqlDB.QueryRow(`SELECT version, dirty FROM schema_migrations LIMIT 1`).Scan(&version, &dirty); err != nil {
 		t.Fatalf("query schema_migrations error = %v", err)
 	}
-	if version != 14 || dirty {
-		t.Fatalf("schema_migrations = (version=%d, dirty=%v), want (14, false)", version, dirty)
+	if version != 15 || dirty {
+		t.Fatalf("schema_migrations = (version=%d, dirty=%v), want (15, false)", version, dirty)
 	}
 
 	// 幂等：再次迁移应忽略 ErrNoChange

@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import {
   Archive,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Check,
   ChevronDown,
@@ -40,6 +41,7 @@ import {
   LogOut,
   Mail,
   Menu,
+  MessageSquare,
   Moon,
   Move,
   Music,
@@ -47,6 +49,7 @@ import {
   Paperclip,
   Pause,
   Pencil,
+  Phone,
   Pin,
   Play,
   Plus,
@@ -56,6 +59,7 @@ import {
   Save,
   Scan,
   Search,
+  Send,
   Server,
   Settings,
   Share2,
@@ -71,6 +75,7 @@ import {
   User,
   UserPlus,
   Users,
+  Video,
   X,
   ZoomIn,
   ZoomOut,
@@ -93,6 +98,9 @@ const ICONS = {
   tag: Tag,
   share: Share2,
   note: NotebookPen,
+  chat: MessageSquare,
+  send: Send,
+  'arrow-left': ArrowLeft,
   lock: Lock,
   unlock: LockOpen,
   trash: Trash2,
@@ -163,6 +171,8 @@ const ICONS = {
   pin: Pin,
   link: Link,
   paperclip: Paperclip,
+  phone: Phone,
+  video: Video,
 }
 
 const iconComponent = computed(() => ICONS[props.name] ?? null)

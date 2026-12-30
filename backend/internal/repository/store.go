@@ -27,6 +27,7 @@ type Store struct {
 	Privacy     *PrivacyRepository
 	InviteCodes *InviteCodeRepository
 	WebDAV      *WebDAVRepository
+	Chat        *ChatRepository
 }
 
 // NewStore 创建 Repository 聚合。
@@ -49,6 +50,7 @@ func NewStore(db *gorm.DB) *Store {
 		Privacy:     &PrivacyRepository{db: db},
 		InviteCodes: &InviteCodeRepository{db: db},
 		WebDAV:      &WebDAVRepository{db: db},
+		Chat:        &ChatRepository{db: db},
 	}
 }
 

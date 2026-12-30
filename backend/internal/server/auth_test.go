@@ -390,8 +390,8 @@ func TestRegisterModes(t *testing.T) {
 		if len(res.User.Roles) != 1 || res.User.Roles[0].Name != model.RoleUser {
 			t.Fatalf("新用户角色应为 user: %+v", res.User.Roles)
 		}
-		if len(res.User.Permissions) != 6 {
-			t.Fatalf("普通用户权限数 = %d, want 6", len(res.User.Permissions))
+		if len(res.User.Permissions) != 9 {
+			t.Fatalf("普通用户权限数 = %d, want 9", len(res.User.Permissions))
 		}
 		if res.User.MustChangePassword || res.User.Status != model.UserStatusActive {
 			t.Fatalf("新用户状态异常: %+v", res.User)

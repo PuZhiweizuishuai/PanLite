@@ -410,6 +410,8 @@ func serveDownloadInfo(c *gin.Context, info *service.DownloadInfo, inline bool, 
 		c.Header("Cache-Control", cacheControl)
 		c.Header("Content-Disposition", contentDispositionInline(f.Name))
 		c.Header("Referrer-Policy", "no-referrer")
+		// 内联预览（尤其 PDF）由同源页面 <iframe> 承载，覆盖全局 X-Frame-Options: DENY，仅放行同源嵌入
+		c.Header("X-Frame-Options", "SAMEORIGIN")
 	} else {
 		contentType := strings.TrimSpace(f.MimeType)
 		if contentType == "" {

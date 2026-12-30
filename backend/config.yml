@@ -109,3 +109,11 @@ mail:
 security:
   master_key: '' # 可选：加密敏感配置(AK/SK等)的主密钥，建议 PANLITE_SECURITY_MASTER_KEY
   trusted_proxies: ['127.0.0.1']
+
+chat:
+  enabled: false # 即时聊天总开关默认值（管理后台 chat.enabled 设置优先，仅超级管理员可修改，热生效）
+  max_mesh_participants: 4 # 音视频通话人数上限（M9 预留）
+  message_retention_days: 0 # 0 = 永久保留
+  ws:
+    max_connections_per_user: 5 # 每用户最大并发 WebSocket 连接数（超限踢最旧）
+    send_rate_qps: 10 # 每用户消息发送速率上限（条/秒）

@@ -41,6 +41,7 @@ const form = reactive({
   share_default_expire_days: 7,
   share_max_downloads: 0,
   thumbnail_enabled: false,
+  chat_enabled: false,
   mail_enabled: false,
   mail_host: '',
   mail_port: 465,
@@ -176,6 +177,7 @@ async function load() {
       share_default_expire_days: data.share_default_expire_days ?? 0,
       share_max_downloads: data.share_max_downloads ?? 0,
       thumbnail_enabled: thumbnailEnabled,
+      chat_enabled: Boolean(data.chat_enabled),
       mail_enabled: Boolean(data.mail_enabled),
       mail_host: data.mail_host ?? '',
       mail_port: Number(data.mail_port) || 465,
@@ -238,6 +240,8 @@ async function save() {
     }
     // 密码留空表示保持已保存密码不变
     if (form.mail_password) payload.mail_password = form.mail_password
+    // 聊天总开关仅超级管理员可修改：其他管理员不提交该字段，避免越权保存被服务端拒绝
+    if (currentUser.isSuperAdmin) payload.chat_enabled = Boolean(form.chat_enabled)
     const data = await updateAdminSettings(payload)
     const thumbnailEnabled = Boolean(data.thumbnail_enabled)
     savedThumbnailEnabled.value = thumbnailEnabled
@@ -258,6 +262,7 @@ async function save() {
       share_default_expire_days: data.share_default_expire_days,
       share_max_downloads: data.share_max_downloads,
       thumbnail_enabled: thumbnailEnabled,
+      chat_enabled: Boolean(data.chat_enabled),
       mail_enabled: Boolean(data.mail_enabled),
       mail_host: data.mail_host ?? '',
       mail_port: Number(data.mail_port) || 465,
@@ -475,6 +480,33 @@ onMounted(load)
                 {{ refreshingThumbnails ? '正在刷新…' : '刷新缩略图' }}
               </button>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 即时聊天（仅超级管理员可控制开关） -->
+      <div v-if="currentUser.isSuperAdmin" class="card border border-base-300 bg-base-100 shadow-sm">
+        <div class="card-body gap-4 p-4">
+          <h2 class="card-title text-base">
+            <Icon name="chat" :size="18" />
+            即时聊天
+          </h2>
+          <div class="rounded-box border border-base-300 bg-base-100 p-3">
+            <label class="flex cursor-pointer items-center gap-3">
+              <input
+                v-model="form.chat_enabled"
+                type="checkbox"
+                class="toggle toggle-primary toggle-sm"
+                aria-label="开启即时聊天"
+              />
+              <span class="flex flex-col">
+                <span class="text-sm font-medium">开启即时聊天功能</span>
+                <span class="text-xs text-base-content/60">
+                  默认关闭；开启后顶栏「便签」之后会显示聊天入口，用户可发起单聊 / 群聊并发送文本与网盘文件消息；
+                  关闭后接口立即拒绝且在线连接会断开。仅超级管理员可修改此开关。
+                </span>
+              </span>
+            </label>
           </div>
         </div>
       </div>

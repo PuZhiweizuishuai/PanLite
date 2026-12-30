@@ -79,6 +79,15 @@ const (
 	CodePolicyDisabled     = 80004 // 策略停用
 	CodeStorageFull        = 80005 // 所有存储池均已满 / 空间不足
 
+	// 9100x 即时聊天
+	CodeChatDisabled       = 91001 // 聊天功能未开启
+	CodeChatNotFound       = 91002 // 会话或消息不存在
+	CodeChatNotMember      = 91003 // 非会话成员
+	CodeChatTicketInvalid  = 91004 // WS ticket 无效 / 过期 / 已使用
+	CodeChatMessageTooBig  = 91005 // 消息内容过大
+	CodeChatRateLimited    = 91006 // 消息发送过于频繁
+	CodeChatTargetInvalid  = 91007 // 目标用户非法 / 会话成员不合法
+
 	// 9000x 系统
 	CodeInvalidParams = 90001 // 参数校验失败
 	CodeRateLimited   = 90002 // 限流
@@ -181,6 +190,14 @@ var (
 	ErrStorageUnreachable = New(CodeStorageUnreachable, http.StatusBadGateway, "存储连通性检查失败")
 	ErrPolicyDisabled     = New(CodePolicyDisabled, http.StatusBadRequest, "存储策略已停用")
 	ErrStorageFull        = New(CodeStorageFull, http.StatusInsufficientStorage, "存储空间不足，所有存储池均已满")
+
+	ErrChatDisabled      = New(CodeChatDisabled, http.StatusForbidden, "聊天功能未开启")
+	ErrChatNotFound      = New(CodeChatNotFound, http.StatusNotFound, "会话或消息不存在")
+	ErrChatNotMember     = New(CodeChatNotMember, http.StatusForbidden, "您不是该会话成员")
+	ErrChatTicketInvalid = New(CodeChatTicketInvalid, http.StatusUnauthorized, "聊天连接凭据无效或已过期")
+	ErrChatMessageTooBig = New(CodeChatMessageTooBig, http.StatusRequestEntityTooLarge, "消息内容过长")
+	ErrChatRateLimited   = New(CodeChatRateLimited, http.StatusTooManyRequests, "消息发送过于频繁，请稍后再试")
+	ErrChatTargetInvalid = New(CodeChatTargetInvalid, http.StatusBadRequest, "目标用户不合法")
 
 	ErrInvalidParams    = New(CodeInvalidParams, http.StatusBadRequest, "参数校验失败")
 	ErrRateLimited      = New(CodeRateLimited, http.StatusTooManyRequests, "请求过于频繁，请稍后再试")

@@ -24,6 +24,11 @@ export const useUserStore = defineStore('user', () => {
   const displayName = computed(() => profile.value?.nickname || profile.value?.username || '')
   const homePath = computed(() => (mustChangePassword.value ? '/settings/security' : '/files'))
   const isAdmin = computed(() => hasPermission('user:manage') || hasPermission('role:manage'))
+  // 即时聊天功能总开关（由超级管理员在管理后台控制，随个人资料下发）
+  const chatEnabled = computed(() => Boolean(profile.value?.chat_enabled))
+  const isSuperAdmin = computed(() =>
+    roles.value.some((role) => role?.name === 'super_admin'),
+  )
 
   function hasPermission(key) {
     return permissions.value.includes(key)
@@ -156,6 +161,8 @@ export const useUserStore = defineStore('user', () => {
     displayName,
     homePath,
     isAdmin,
+    chatEnabled,
+    isSuperAdmin,
     hasPermission,
     hasAnyPermission,
     setAuth,

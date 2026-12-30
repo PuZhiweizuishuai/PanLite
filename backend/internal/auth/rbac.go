@@ -63,6 +63,9 @@ var PermissionCatalog = []Permission{
 	{Resource: "note", Action: "write", Name: "创建 / 编辑便签", Group: "文件与协作"},
 	{Resource: "share", Action: "create", Name: "创建分享", Group: "文件与协作"},
 	{Resource: "share", Action: "read", Name: "查看与管理分享", Group: "文件与协作"},
+	{Resource: "chat", Action: "read", Name: "查看聊天会话与消息", Group: "文件与协作"},
+	{Resource: "chat", Action: "create", Name: "发起会话 / 群聊", Group: "文件与协作"},
+	{Resource: "chat", Action: "write", Name: "发送消息 / 管理会话", Group: "文件与协作"},
 }
 
 // RoleDefinition 是内置角色定义与默认权限集。
@@ -124,6 +127,7 @@ func permissionsByKeys(keys ...string) []Permission {
 
 var userDefaultPermissions = permissionsByKeys(
 	"file:read", "file:write", "note:read", "note:write", "share:create", "share:read",
+	"chat:read", "chat:create", "chat:write",
 )
 
 // BuiltinRoleDefinitions 返回内置角色（docs/01 §3）：super_admin / admin / user / guest。

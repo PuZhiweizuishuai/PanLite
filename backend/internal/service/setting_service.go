@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"panlite/internal/auth"
 	"panlite/internal/config"
 	"panlite/internal/mail"
 	"panlite/internal/model"
@@ -44,6 +45,7 @@ type SettingService struct {
 	store  *repository.Store
 	cipher *cryptoutil.Cipher
 	mailer mail.Sender
+	rbac   *auth.RBAC // 仅用于校验「仅超级管理员可修改 chat.enabled」
 	logger *slog.Logger
 }
 
@@ -60,6 +62,11 @@ func NewSettingService(cfg *config.Config, store *repository.Store, logger *slog
 // SetMailer 注入邮件发送器（用于管理后台发送测试邮件）。
 func (s *SettingService) SetMailer(sender mail.Sender) {
 	s.mailer = sender
+}
+
+// SetRBAC 注入 RBAC（用于校验超级管理员专属设置项，如 chat.enabled）。
+func (s *SettingService) SetRBAC(rbac *auth.RBAC) {
+	s.rbac = rbac
 }
 
 // AdminSettingsDTO 是 GET /admin/settings 的响应（可见设置全集）。
@@ -84,6 +91,8 @@ type AdminSettingsDTO struct {
 	MailFrom        string `json:"mail_from"`
 	MailSSL         bool   `json:"mail_ssl"`
 	MailPasswordSet bool   `json:"mail_password_set"`
+	// ChatEnabled 即时聊天功能总开关（仅超级管理员可修改）。
+	ChatEnabled bool `json:"chat_enabled"`
 }
 
 // UpdateSettingsInput 是 PUT /admin/settings 的输入（nil 表示不修改）。
@@ -105,6 +114,7 @@ type UpdateSettingsInput struct {
 	MailPassword           *string `json:"mail_password"`
 	MailFrom               *string `json:"mail_from"`
 	MailSSL                *bool   `json:"mail_ssl"`
+	ChatEnabled            *bool   `json:"chat_enabled"`
 }
 
 // Get 返回当前全部可见设置。
@@ -120,6 +130,7 @@ func (s *SettingService) Get(ctx context.Context) (*AdminSettingsDTO, error) {
 		ShareMaxDownloads:      s.ShareMaxDownloads(ctx),
 		ThumbnailEnabled:       s.ThumbnailEnabled(ctx),
 		AllocationStrategy:     s.StorageAllocationStrategy(ctx),
+		ChatEnabled:            s.ChatEnabled(ctx),
 	}
 	mailCfg := s.MailConfig(ctx)
 	dto.MailEnabled = mailCfg.Enabled
@@ -243,6 +254,25 @@ func (s *SettingService) Update(ctx context.Context, meta RequestMeta, actorID u
 			group string
 			value any
 		}{model.SettingStorageAllocation, "storage", strategy})
+	}
+	if in.ChatEnabled != nil {
+		// 聊天功能开关仅超级管理员可修改（即使其他角色被授予 setting:manage 也不允许）。
+		isSuper := false
+		if s.rbac != nil {
+			ok, err := s.rbac.HasRole(actorID, model.RoleSuperAdmin)
+			if err != nil {
+				return nil, err
+			}
+			isSuper = ok
+		}
+		if !isSuper {
+			return nil, forbiddenError("仅超级管理员可以开启或关闭聊天功能")
+		}
+		updates = append(updates, struct {
+			key   string
+			group string
+			value any
+		}{model.SettingChatEnabled, "chat", *in.ChatEnabled})
 	}
 	// 邮箱（SMTP）配置：逐项校验后写入，启用时要求配置完整
 	mailNext := s.MailConfig(ctx)
@@ -482,6 +512,15 @@ func (s *SettingService) ThumbnailEnabled(ctx context.Context) bool {
 	v, ok, err := s.store.Settings.GetInt64(ctx, model.SettingThumbnailEnabled)
 	if err != nil || !ok {
 		return false
+	}
+	return v != 0
+}
+
+// ChatEnabled 返回即时聊天功能是否开启（默认取 config.chat.enabled，管理后台设置优先）。
+func (s *SettingService) ChatEnabled(ctx context.Context) bool {
+	v, ok, err := s.store.Settings.GetInt64(ctx, model.SettingChatEnabled)
+	if err != nil || !ok {
+		return s.cfg.Chat.Enabled
 	}
 	return v != 0
 }

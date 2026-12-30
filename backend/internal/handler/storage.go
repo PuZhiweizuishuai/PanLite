@@ -380,6 +380,8 @@ func (h *StorageHandler) RawMountPreview(c *gin.Context) {
 	c.Header("Cache-Control", "private, max-age=300")
 	c.Header("Content-Disposition", contentDispositionInline(res.Name))
 	c.Header("Referrer-Policy", "no-referrer")
+	// 内联预览（尤其 PDF）由同源页面 <iframe> 承载，覆盖全局 X-Frame-Options: DENY，仅放行同源嵌入
+	c.Header("X-Frame-Options", "SAMEORIGIN")
 	if res.Size >= 0 {
 		c.Header("Content-Length", strconv.FormatInt(res.Size, 10))
 	}

@@ -24,6 +24,7 @@
 | 6000x | 便签 | 60001 不存在，60002 内容过大 |
 | 7000x | 隐私 | 70001 未解锁，70002 密码错误，70003 已锁定（冷却），70004 解锁令牌过期 |
 | 8000x | 存储 | 80001 策略不存在，80002 驱动不可用，80003 连通性失败，80004 策略停用 |
+| 9100x | 即时聊天 | 91001 聊天功能未开启，91002 会话或消息不存在，91003 非会话成员，91004 连接凭据无效/过期/已使用，91005 消息内容过长，91006 发送过于频繁，91007 目标用户或成员不合法 |
 | 9000x | 系统 | 90001 参数校验失败，90002 限流，90003 内部错误 |
 
 HTTP 配合：400 参数 / 401 认证 / 403 权限 / 404 不存在 / 409 冲突 / 429 限流 / 500 内部。
@@ -321,6 +322,32 @@ GET /healthz（DB ping）；GET /api/v1/system/info（站点名/Logo/版本/注�
 - **审计**：PUT 记 `file.webdav_put`（含 `overwrite` / `dedup`），建目录 / 删除 / 移动 / 重命名沿用 `file.create_folder` / `file.delete` / `file.move` / `file.update` 审计。
 - **已知限制**：配额不足 / 单文件超限时 PUT 的 `Close` 返回错误，受 `x/net/webdav` 实现所限客户端收到 405（而非 507），不会留下文件元数据；临时文件目录 `upload.temp_dir/webdav` 超过 24 小时的残留由 `clean_uploads` 周期任务清理。
 
+### 3.13 即时聊天 `/chat`（M8，2026-12-30）
+
+所有 REST 接口需登录并校验权限点；服务层再校验 `chat.enabled` 总开关（关闭返回 403 / `91001`）与会话成员身份（非成员返回 403 / `91003`）。响应用统一 JSON 信封。
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/chat/users?keyword=` | `chat:read` | 可发起聊天的活跃用户列表 `{items:[{id,username,nickname,display_name,avatar}]}`（排除本人；`avatar` 为 `/api/v1/avatars/:id?v=` 可访问 URL，非原始文件键） |
+| GET | `/chat/conversations` | `chat:read` | 当前用户会话列表（按 `last_message_at` 倒序；含成员、最后一条消息、`unread_count`、`my_role`） |
+| POST | `/chat/conversations` | `chat:create` | body `{type:'dm'|'group', name?, member_ids:[...]}`；单聊按 `pair_key` 幂等复用并恢复退群成员；群聊名称 1–64 字符、1–200 人 |
+| GET | `/chat/conversations/:id` | `chat:read` | 会话详情（成员、未读数） |
+| PUT | `/chat/conversations/:id` | `chat:write` | 群主 / 管理员改名、`add_member_ids`、`remove_member_ids`（不可移除群主）；广播 `conversation.updated` |
+| DELETE | `/chat/conversations/:id` | `chat:write` | 群聊：群主解散（写审计 `chat.dissolve`，广播 `removed+dissolved`）；成员退出（`removed`）。单聊：退出并可被重新拉起恢复 |
+| GET | `/chat/conversations/:id/messages?before_id=&after_id=&limit=` | `chat:read` | `after_id>0` 为断线增量补齐（升序）；否则按 `before_id` 向前分页（`limit` 默认 50、上限 100，`has_more` 表示还有更早） |
+| POST | `/chat/conversations/:id/messages` | `chat:write` | body `{type:'text'|'file', content?, file_id?, reply_to_id?, client_msg_id?}`；文本 ≤4000 字符（`91005`）；`client_msg_id` 幂等；每用户限流（`91006`）；成功广播 `message.new` 并返回消息 DTO |
+| POST | `/chat/conversations/:id/read` | `chat:write` | body `{message_id}`；已读位置只前进不回退，广播 `read` 并返回 `{last_read_message_id, unread_count}` |
+| POST | `/chat/ws-ticket` | `chat:read` | 签发一次性 WS ticket `{ticket, expires_in:30, expires_at}`（内存保存，30 秒有效，消费即失效，重复使用返回 401 / `91004`） |
+| GET | `/chat/ws?ticket=` | ticket | WebSocket 握手（不走 JWT 中间件，避免 token 进日志 / URL）。见 §5 |
+| GET | `/chat/files/:id?uid=&sig=` | 签名 + 成员校验 | 聊天文件消息内容访问（`<img>` / `<a>` 无法带 Bearer）；`sig=HMAC("chat-file:uid:fileID")`，服务层校验签名与会话成员身份，且目标文件仍须满足非隐私 / 非回收站等条件 |
+
+- **文件消息 ACL**：发送时校验文件属于发送者、非文件夹、不在回收站、不在隐私子树；下载时 `PrepareChatFile` 通过 `FindFileMessageOwner` 定位引用该文件的会话并校验当前用户成员身份，再以发送者身份走现有文件下载（隐私 / 删除自动拒绝）。
+- **WS 信封**：`{v:1, type, ts, data}`。客户端 → 服务端：`message.send`（同 REST 发送字段）、`read`、`typing`、`ping`；服务端 → 客户端：`message.ack`（含 `client_msg_id`）、`message.new`、`conversation.updated`（`removed` / `dissolved` / `conversation`）、`typing`、`read`、`pong`、`error`、`auth.expired`（`reason: too_many_connections | session_invalid | server_shutdown`）。
+- **WS 权限等价（2026-12-30 加固）**：WS 上行 `message.send` 与 REST 一样强制 `chat:write`（只读用户返回 `error` / `30002` 并携带 `client_msg_id`，消息不落库）；连接握手与 5 分钟周期复核同时校验 `chat:read`。`error` 事件携带 `client_msg_id` 时前端将乐观消息标记为失败并支持原键重试（服务端幂等，不会重复落库）。
+- **头像字段口径（2026-12-30 修复）**：会话 `avatar`、成员 `avatar`、消息 `sender_avatar` 统一经 `avatarURL(u)` 输出 `/api/v1/avatars/:id?v=<版本>`，与个人资料 DTO 一致；此前误输出 `users.avatar` 原始文件键导致前端头像 404。
+- **单聊身份恢复广播（2026-12-30 修复）**：曾退出单聊的成员被新消息自动恢复身份时，服务端向其推送 `conversation.updated`，会话列表实时出现该会话（此前仅刷新页面可见）。
+- **管理后台开关**：`GET /admin/settings` 返回 `chat_enabled`，`PUT /admin/settings` 可携带 `chat_enabled`；仅 `super_admin` 可修改，其他管理员即使拥有 `setting:manage` 也返回 403 / `30002`；`GET /users/me`（Profile）返回 `chat_enabled` 供前端决定入口显示。
+
 ## 4. 关键流程
 
 ### 4.1 登录与无感刷新
@@ -404,4 +431,5 @@ sequenceDiagram
 
 ## 5. 实时通道（可选 P1）
 - 上传进度靠前端 XHR `onUploadProgress`；服务端任务状态（打包/迁移/清理）可用 **SSE** `GET /api/v1/events` 推送，避免 WebSocket 依赖。
+- **即时聊天 WebSocket（M8 已实现，2026-12-30）**：`GET /api/v1/chat/ws?ticket=<一次性ticket>`，握手后协议为 JSON 文本帧，信封 `{v:1,type,ts,data}`。单实例进程内 Hub；每用户最多 5 条并发连接（超限向最旧连接发 `auth.expired` 并踢出，客户端退避后自动重连）；每 30s 服务端 Ping，每 5 分钟复核登录会话 / 刷新令牌族 / 账号状态 / 聊天开关 / `chat:read` 权限，失效发 `auth.expired` 并关闭；WS 上行 `message.send` 强制 `chat:write`（与 REST 等价，越权返回 `error`/`30002`）；单帧读取上限 64KB，发送缓冲 64 条，慢连接直接剔除；客户端断线按 1s→30s 指数退避重连，重连后以 `after_id` 补齐缺失消息，网络恢复 / 标签页重新可见时立即重连（`resume`）。详见 [12-即时聊天功能可行性分析](./12-即时聊天功能可行性分析.md)。
 - 打包下载：小批量流式 `application/zip`；大批量转 tasks 异步，完成 SSE 通知 + 临时链接。

@@ -44,6 +44,7 @@ type Services struct {
 	WebDAV   *WebDAVService
 	Storages *StorageService
 	Tasks    *task.Pool
+	Chat     *ChatService
 }
 
 // New 组装依赖并执行幂等初始化（Bootstrap）。
@@ -85,6 +86,7 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger) (*Services, error
 	// SMTP 发送器按次读取 SettingService.MailConfig：管理后台保存邮箱配置后即时生效
 	mailer := mail.NewSMTPSender(settingsSvc.MailConfig)
 	settingsSvc.SetMailer(mailer)
+	settingsSvc.SetRBAC(rbac)
 
 	users := NewUserService(cfg, store, rbac, settingsSvc, logger)
 	authSvc := NewAuthService(cfg, store, rbac, hasher, tokens, users, settingsSvc, logger)
@@ -116,6 +118,8 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger) (*Services, error
 	shareSvc.SetResourceSigner(signer)
 	noteSvc := NewNoteService(store, fileSvc, logger, cfg.Upload.TempDir)
 	noteSvc.SetResourceSigner(signer)
+	// 即时聊天（M8 文本 + 文件消息；WebSocket hub 随服务生命周期管理）
+	chatSvc := NewChatService(cfg, store, settingsSvc, fileSvc, signer, rbac, logger)
 	pool := task.NewPool(store, logger, cfg.Task.Workers)
 	fileSvc.SetTaskPool(pool)
 	pool.Handle(model.TaskTypeZip, fileSvc.handleZipTask)
@@ -146,5 +150,6 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger) (*Services, error
 		Privacy:     privacySvc,
 		Storages:    storageSvc,
 		Tasks:       pool,
+		Chat:        chatSvc,
 	}, nil
 }

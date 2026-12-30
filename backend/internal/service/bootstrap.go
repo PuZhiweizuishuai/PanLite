@@ -119,6 +119,7 @@ func runBootstrap(ctx context.Context, cfg *config.Config, store *repository.Sto
 		{SettingShareDefaultExpire, "share", cfg.Share.DefaultExpireDays},
 		{SettingShareMaxDownloads, "share", cfg.Share.MaxDownloads},
 		{model.SettingStorageAllocation, "storage", model.AllocationFillFirst},
+		{model.SettingChatEnabled, "chat", cfg.Chat.Enabled},
 	}
 	for _, item := range defaultSettings {
 		exists, err := store.Settings.Exists(ctx, item.key)
@@ -135,6 +136,12 @@ func runBootstrap(ctx context.Context, cfg *config.Config, store *repository.Sto
 			err = store.Settings.SetInt64(ctx, item.key, item.group, int64(v))
 		case int64:
 			err = store.Settings.SetInt64(ctx, item.key, item.group, v)
+		case bool:
+			n := int64(0)
+			if v {
+				n = 1
+			}
+			err = store.Settings.SetInt64(ctx, item.key, item.group, n)
 		case []string:
 			// 列表值（如 auth.invite_codes）以 JSON 字符串落库
 			b, marshalErr := json.Marshal(v)

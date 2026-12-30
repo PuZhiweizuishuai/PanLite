@@ -223,6 +223,8 @@ const (
 	SettingThumbnailEnabled = "storage.thumbnail_enabled"
 	// SettingStorageAllocation 系统级存储池分配策略（fill_first 顺序填充 / most_available 剩余空间优先）。
 	SettingStorageAllocation = "storage.allocation_strategy"
+	// SettingChatEnabled 即时聊天功能总开关（仅超级管理员可在管理后台修改，热生效）。
+	SettingChatEnabled = "chat.enabled"
 )
 
 // 系统级存储池分配策略取值。

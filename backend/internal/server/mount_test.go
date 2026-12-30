@@ -302,6 +302,9 @@ func TestPersonalMountBrowsePreviewAndDownload(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Body.String() != "pngdata" || !strings.HasPrefix(rec.Header().Get("Content-Type"), "image/png") {
 		t.Fatalf("raw preview status=%d ct=%q body=%q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 	}
+	if got := rec.Header().Get("X-Frame-Options"); got != "SAMEORIGIN" {
+		t.Fatalf("mount raw preview X-Frame-Options = %q, want SAMEORIGIN", got)
+	}
 	// 篡改签名路径应被拒绝
 	tampered := strings.Replace(imgPreview.URL, "photo.png", "readme.md", 1)
 	rec = rawRequest(t, h, http.MethodGet, tampered, nil, "", nil)

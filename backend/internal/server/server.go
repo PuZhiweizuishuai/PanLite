@@ -48,6 +48,7 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger, webFS fs.FS) (*Se
 	tagHandler := handler.NewTagHandler(svcs.Tags)
 	shareHandler := handler.NewShareHandler(svcs.Shares)
 	noteHandler := handler.NewNoteHandler(svcs.Notes)
+	chatHandler := handler.NewChatHandler(svcs.Chat)
 	privacyHandler := handler.NewPrivacyHandler(svcs.Privacy)
 	storageHandler := handler.NewStorageHandler(svcs.Storages)
 	inviteCodeHandler := handler.NewInviteCodeHandler(svcs.InviteCodes)
@@ -323,6 +324,25 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger, webFS fs.FS) (*Se
 		// 便签附件 / 网盘引用文件稳定签名访问（<img>/<a> 无法携带 Bearer，凭 uid + sig 访问）
 		v1.GET("/notes/attachments/:id", noteHandler.RawAttachment)
 		v1.GET("/notes/files/:id", noteHandler.RawNoteFile)
+
+		// 即时聊天（M8，docs/04 §3.11）：REST 通道需登录 + chat:* 权限，服务层再校验功能开关与成员身份
+		chat := v1.Group("/chat", requireAuth)
+		{
+			chat.GET("/users", RequirePermission(svcs.RBAC, "chat", "read"), chatHandler.ListUsers)
+			chat.GET("/conversations", RequirePermission(svcs.RBAC, "chat", "read"), chatHandler.ListConversations)
+			chat.POST("/conversations", RequirePermission(svcs.RBAC, "chat", "create"), chatHandler.CreateConversation)
+			chat.GET("/conversations/:id", RequirePermission(svcs.RBAC, "chat", "read"), chatHandler.GetConversation)
+			chat.PUT("/conversations/:id", RequirePermission(svcs.RBAC, "chat", "write"), chatHandler.UpdateConversation)
+			chat.DELETE("/conversations/:id", RequirePermission(svcs.RBAC, "chat", "write"), chatHandler.DeleteConversation)
+			chat.GET("/conversations/:id/messages", RequirePermission(svcs.RBAC, "chat", "read"), chatHandler.ListMessages)
+			chat.POST("/conversations/:id/messages", RequirePermission(svcs.RBAC, "chat", "write"), chatHandler.SendMessage)
+			chat.POST("/conversations/:id/read", RequirePermission(svcs.RBAC, "chat", "write"), chatHandler.MarkRead)
+			chat.POST("/ws-ticket", RequirePermission(svcs.RBAC, "chat", "read"), chatHandler.CreateWSTicket)
+		}
+		// WebSocket 握手：一次性 ticket 鉴权（不走 JWT 中间件，不记录 query）
+		v1.GET("/chat/ws", chatHandler.WS)
+		// 聊天文件消息签名访问（<img>/<a> 无法携带 Bearer，凭 uid + sig 访问；服务层校验会话成员身份）
+		v1.GET("/chat/files/:id", chatHandler.RawChatFile)
 	}
 
 	// WebDAV 协议入口（golang.org/x/net/webdav，Basic / Bearer 认证）
