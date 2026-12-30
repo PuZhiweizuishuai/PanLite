@@ -1,0 +1,36 @@
+services:
+  panlite:
+    build: .
+    ports: ['8080:8080']
+    volumes: ['./data:/app/data', './ipdata:/app/ipdata:ro']
+    environment:
+      PANLITE_AUTH_JWT_SECRET: ${JWT_SECRET}
+      PANLITE_SECURITY_MASTER_KEY: ${MASTER_KEY} # 可选
+      # PANLITE_DATABASE_DRIVER: postgres
+      # PANLITE_DATABASE_POSTGRES_HOST: db
+    restart: unless-stopped
+
+  # 可选依赖：--profile pg / s3 / openlist 按需启用（docs/08 §4.2）
+  db:
+    image: postgres:16-alpine
+    profiles: ['pg']
+    environment:
+      POSTGRES_USER: panlite
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: panlite
+    volumes: ['./pgdata:/var/lib/postgresql/data']
+
+  minio:
+    image: minio/minio
+    profiles: ['s3']
+    command: server /data --console-address ':9001'
+    environment:
+      MINIO_ROOT_USER: ${MINIO_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD}
+    volumes: ['./miniodata:/data']
+
+  openlist:
+    image: openlistteam/openlist:latest
+    profiles: ['openlist']
+    volumes: ['./openlist:/opt/openlist/data']
+    ports: ['5244:5244']

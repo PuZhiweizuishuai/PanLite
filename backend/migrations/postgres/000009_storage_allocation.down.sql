@@ -1,0 +1,1 @@
+ALTER TABLE "storage_policies" DROP COLUMN IF EXISTS "priority";

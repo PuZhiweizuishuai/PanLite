@@ -1,0 +1,13 @@
+# air 热重载配置（docs/08 §2.2）；`go install github.com/air-verse/air@latest` 后使用
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  cmd = "go build -o ./tmp/panlite ./cmd/panlite"
+  bin = "./tmp/panlite"
+  include_ext = ["go", "yml"]
+  exclude_dir = ["tmp", "data", "bin", "web"]
+  delay = 500
+
+[log]
+  time = true

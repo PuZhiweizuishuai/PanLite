@@ -1,0 +1,204 @@
+import http, { getAccessToken } from '@/api/http'
+
+/**
+ * 文件 / 文件夹 / 回收站 / 上传 / 预览接口封装（docs/04 §3.3、§3.4、§3.6）。
+ */
+
+function cleanParams(params = {}) {
+  const out = {}
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') out[key] = value
+  })
+  return out
+}
+
+// ---------- 文件与文件夹 ----------
+
+export function listFiles(params = {}) {
+  return http.get('/files', { params: cleanParams(params) })
+}
+
+export function listTree(parentId = 0) {
+  return http.get('/files/tree', { params: cleanParams({ parent_id: parentId }) })
+}
+
+export function getFile(id) {
+  return http.get(`/files/${id}`)
+}
+
+export function createFolder(parentId, name) {
+  return http.post('/files/folder', { parent_id: parentId, name })
+}
+
+export function updateFile(id, payload) {
+  return http.patch(`/files/${id}`, payload)
+}
+
+export function moveFiles(ids, targetParentId) {
+  return http.post('/files/move', { ids, target_parent_id: targetParentId })
+}
+
+export function copyFiles(ids, targetParentId) {
+  return http.post('/files/copy', { ids, target_parent_id: targetParentId })
+}
+
+export function deleteFiles(ids) {
+  return http.delete('/files', { data: { ids } })
+}
+
+export function recentFiles(params = {}) {
+  return http.get('/files/recent', { params: cleanParams(params) })
+}
+
+export function starredFiles(params = {}) {
+  return http.get('/files/starred', { params: cleanParams(params) })
+}
+
+export function searchFiles(params = {}) {
+  return http.get('/files/search', { params: cleanParams(params) })
+}
+
+export function getPreviewUrl(id) {
+  return http.get(`/files/${id}/preview-url`)
+}
+
+/** 批量获取有缩略图文件的签名缩略图地址（返回 { items: [{ file_id, url, expires_at }] }）。 */
+export function getThumbnailUrls(ids = []) {
+  const list = (ids || []).filter((id) => id).join(',')
+  return http.get('/files/thumbnails', { params: list ? { ids: list } : {} })
+}
+
+export function getFileContent(id) {
+  return http.get(`/files/${id}/content`)
+}
+
+/** 在线编辑保存文本 / 代码 / Markdown 文件内容（≤2MB），返回更新后的文件元数据。 */
+export function updateFileContent(id, content) {
+  return http.put(`/files/${id}/content`, { content })
+}
+
+export function setFileTags(id, tagIds) {
+  return http.post(`/files/${id}/tags`, { tag_ids: tagIds })
+}
+
+// ---------- 回收站 ----------
+
+export function listTrash(params = {}) {
+  return http.get('/trash', { params: cleanParams(params) })
+}
+
+export function restoreTrash(ids) {
+  return http.post('/trash/restore', { ids })
+}
+
+export function purgeTrash(ids = []) {
+  return http.delete('/trash', { data: { ids } })
+}
+
+// ---------- 上传（秒传 / 分片 / 断点 / 幂等完成） ----------
+
+export function instantUpload(payload) {
+  return http.post('/uploads/instant', payload)
+}
+
+export function initUpload(payload) {
+  return http.post('/uploads/init', payload)
+}
+
+export function getUploadSession(sessionId) {
+  return http.get(`/uploads/${sessionId}`)
+}
+
+export function uploadPart(sessionId, index, blob, options = {}) {
+  return http.put(`/uploads/${sessionId}/parts/${index}`, blob, {
+    headers: { 'Content-Type': 'application/octet-stream' },
+    transformRequest: [(data) => data],
+    timeout: options.timeout ?? 0,
+  })
+}
+
+export function completeUpload(sessionId, conflict = 'rename') {
+  return http.post(`/uploads/${sessionId}/complete`, { conflict })
+}
+
+export function cancelUpload(sessionId) {
+  return http.delete(`/uploads/${sessionId}`)
+}
+
+// ---------- 带鉴权的二进制下载（download / ZIP） ----------
+
+function filenameFromHeaders(headers, fallback) {
+  const cd = headers?.get?.('content-disposition') || ''
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(cd)
+  if (star?.[1]) {
+    try {
+      return decodeURIComponent(star[1])
+    } catch {
+      // ignore
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(cd)
+  return plain?.[1] || fallback
+}
+
+function triggerBlobDownload(blob, name) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name || 'download'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1500)
+}
+
+async function authFetch(url, options = {}) {
+  const headers = new Headers(options.headers || {})
+  const token = getAccessToken()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  return fetch(url, { ...options, headers })
+}
+
+/** 下载单个文件（带 Bearer，响应为 attachment）。 */
+export async function downloadFile(file) {
+  const res = await authFetch(`/api/v1/files/${file.id}/download`)
+  if (!res.ok) throw new Error(`下载失败（HTTP ${res.status}）`)
+  const blob = await res.blob()
+  triggerBlobDownload(blob, filenameFromHeaders(res.headers, file.name))
+}
+
+/**
+ * 批量打包下载：先用同步流式 ZIP；后端判定需异步（>512MB / >2000 项 / async）时返回任务，
+ * 随后轮询 GET /files/zip/:task_id 直到归档可下载或失败。
+ */
+export async function downloadZip(ids, { onProgress } = {}) {
+  const res = await authFetch('/api/v1/files/zip', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids }),
+  })
+  if (!res.ok) throw new Error(`打包失败（HTTP ${res.status}）`)
+  const ct = res.headers.get('content-type') || ''
+  if (ct.includes('application/json')) {
+    const env = await res.json()
+    if (env.code !== 0 || !env.data?.task_id) {
+      throw new Error(env.message || '创建打包任务失败')
+    }
+    const taskId = env.data.task_id
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      onProgress?.('正在服务端打包，请稍候…')
+      await new Promise((resolve) => setTimeout(resolve, attempt < 3 ? 800 : 2000))
+      const check = await authFetch(`/api/v1/files/zip/${taskId}`)
+      if (check.status === 409) continue
+      if (!check.ok) throw new Error(`打包任务失败（HTTP ${check.status}）`)
+      const blob = await check.blob()
+      triggerBlobDownload(blob, filenameFromHeaders(check.headers, 'panlite-files.zip'))
+      return
+    }
+    throw new Error('打包任务超时，请稍后重试')
+  }
+  const blob = await res.blob()
+  triggerBlobDownload(blob, filenameFromHeaders(res.headers, 'panlite-files.zip'))
+}
+
+export { triggerBlobDownload }

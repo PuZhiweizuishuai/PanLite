@@ -1,0 +1,6 @@
+# 构建/依赖产物
+node_modules/
+dist/
+coverage/
+*.local
+.DS_Store

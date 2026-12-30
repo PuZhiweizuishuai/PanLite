@@ -1,0 +1,61 @@
+{
+  "name": "panlite-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "PanLite 前端（Vue 3 + JavaScript + Vite + DaisyUI + Tailwind CSS）",
+  "packageManager": "pnpm@9.15.9",
+  "scripts": {
+    "prepare": "cd .. && husky",
+    "copy:vditor": "node scripts/copy-vditor.mjs",
+    "predev": "node scripts/copy-vditor.mjs",
+    "dev": "vite",
+    "dev:all": "node scripts/dev.mjs",
+    "prebuild": "node scripts/copy-vditor.mjs",
+    "build": "vite build",
+    "preview": "vite preview",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run"
+  },
+  "lint-staged": {
+    "src/**/*.{js,mjs,vue,css,json,md,html}": "prettier --write",
+    "src/**/*.{js,mjs,vue}": "eslint --fix",
+    "scripts/**/*.mjs": "prettier --write"
+  },
+  "dependencies": {
+    "@lucide/vue": "^1.96.0",
+    "@vueuse/core": "^15.1.0",
+    "axios": "^1.23.0",
+    "dayjs": "^1.11.19",
+    "filesize": "^11.0.13",
+    "pinia": "^3.0.4",
+    "pinia-plugin-persistedstate": "^4.7.1",
+    "qrcode": "^1.5.4",
+    "vditor": "^3.11.3",
+    "vue": "^3.5.48",
+    "vue-i18n": "^11.7.2",
+    "vue-router": "^4.6.5"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "@eslint/js": "^9.39.5",
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "@vue/test-utils": "^2.6.0",
+    "daisyui": "^5.8.3",
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-vue": "^10.14.0",
+    "globals": "^17.15.1",
+    "husky": "^9.1.7",
+    "jsdom": "^31.3.0",
+    "lint-staged": "^17.7.1",
+    "prettier": "^3.10.3",
+    "tailwindcss": "^4.3.5",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
+  }
+}

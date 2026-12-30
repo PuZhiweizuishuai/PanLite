@@ -1,0 +1,30 @@
+# Git 依赖与产物
+node_modules/
+web/node_modules/
+coverage/
+*.log
+
+# 环境变量与本地密钥
+.env
+.env.*
+!.env.example
+
+# Go 构建与运行数据
+backend/bin/
+backend/data/
+backend/tmp/
+backend/web/dist/
+
+# 前端生成产物（Vite 构建输出到 backend/web/dist；Vditor 资源由脚本复制）
+web/dist/
+web/public/vditor/
+
+# Python 构建脚本输出（三平台可执行文件与校验和）
+dist/
+
+# 操作系统 / 编辑器 / 助手本地记忆
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.workbuddy/

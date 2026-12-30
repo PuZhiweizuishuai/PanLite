@@ -1,0 +1,69 @@
+-- 000005_shares_notes：分享与便签（docs/03 §3.9 / §3.10 / §3.7 note_tags）
+
+CREATE TABLE IF NOT EXISTS `shares` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `token` VARCHAR(32) NOT NULL,
+    `user_id` BIGINT NOT NULL,
+    `file_id` BIGINT NOT NULL,
+    `kind` VARCHAR(16) NOT NULL DEFAULT 'public',
+    `password_hash` VARCHAR(255) NULL,
+    `expires_at` DATETIME NULL,
+    `max_downloads` INT NOT NULL DEFAULT 0,
+    `download_count` INT NOT NULL DEFAULT 0,
+    `view_count` INT NOT NULL DEFAULT 0,
+    `allow_preview` BOOLEAN NOT NULL DEFAULT 1,
+    `allow_download` BOOLEAN NOT NULL DEFAULT 1,
+    `status` VARCHAR(16) NOT NULL DEFAULT 'active',
+    `created_at` DATETIME NOT NULL,
+    `updated_at` DATETIME NOT NULL,
+    UNIQUE KEY `idx_shares_token` (`token`),
+    KEY `idx_shares_user_id` (`user_id`),
+    KEY `idx_shares_file_id` (`file_id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `share_targets` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `share_id` BIGINT NOT NULL,
+    `target_type` VARCHAR(16) NOT NULL,
+    `target_id` BIGINT NOT NULL,
+    `permission` VARCHAR(16) NOT NULL DEFAULT 'view',
+    `created_at` DATETIME NOT NULL,
+    KEY `idx_share_targets_share_id` (`share_id`),
+    KEY `idx_share_targets_target` (`target_type`, `target_id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `share_access_logs` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `share_id` BIGINT NOT NULL,
+    `ip` VARCHAR(64) NOT NULL DEFAULT '',
+    `ua` VARCHAR(255) NOT NULL DEFAULT '',
+    `action` VARCHAR(16) NOT NULL,
+    `created_at` DATETIME NOT NULL,
+    KEY `idx_share_access_logs_share_id` (`share_id`),
+    KEY `idx_share_access_logs_created_at` (`created_at`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `notes` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `user_id` BIGINT NOT NULL,
+    `title` VARCHAR(255) NOT NULL DEFAULT '',
+    `content` LONGTEXT NOT NULL,
+    `content_plain` LONGTEXT NOT NULL,
+    `pinned` BOOLEAN NOT NULL DEFAULT 0,
+    `color` VARCHAR(16) NOT NULL DEFAULT '',
+    `deleted_at` DATETIME NULL,
+    `created_at` DATETIME NOT NULL,
+    `updated_at` DATETIME NOT NULL,
+    KEY `idx_notes_user_id` (`user_id`),
+    KEY `idx_notes_user_deleted` (`user_id`, `deleted_at`),
+    KEY `idx_notes_updated_at` (`updated_at`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `note_tags` (
+    `note_id` BIGINT NOT NULL,
+    `tag_id` BIGINT NOT NULL,
+    `created_at` DATETIME NOT NULL,
+    PRIMARY KEY (`note_id`, `tag_id`),
+    KEY `idx_note_tags_tag_id` (`tag_id`),
+    KEY `idx_note_tags_note_id` (`note_id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;

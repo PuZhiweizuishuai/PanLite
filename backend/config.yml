@@ -1,0 +1,111 @@
+# PanLite 配置文件（docs/08 §1）
+# 环境变量覆盖：前缀 PANLITE，层级用 _ 分隔，如 PANLITE_DATABASE_DRIVER=mysql
+# 密钥类生产环境请用环境变量注入（PANLITE_AUTH_JWT_SECRET / PANLITE_SECURITY_MASTER_KEY），不要写进文件
+
+server:
+  host: 0.0.0.0
+  port: 8080
+  mode: release # debug | release
+  base_url: '' # 对外地址（分享链接/邮件回调），如 https://pan.example.com
+  cors:
+    allow_origins: ['http://localhost:5173']
+  rate_limit:
+    enabled: true
+    login_qps: 5 # 认证接口每 IP 令牌桶速率（次/秒）
+    login_burst: 5 # 登录接口每 IP 突发容量
+    global_qps: 30 # 全局（所有 IP 合计）登录/注册速率上限（次/秒，0 关闭）
+    password_concurrency: 4 # 密码哈希并发上限，防止 Argon2 内存/CPU 被压垮
+    # 登录失败三维计数 + 渐进锁定（滑动窗口 + 指数退避，逐次翻倍封顶 lock_max_seconds）
+    ip_account_max_failures: 5 # 同一 IP + 账号
+    account_max_failures: 10 # 同一账号（跨 IP，防分布式撞库）
+    ip_max_failures: 20 # 同一 IP（跨账号，防密码喷洒）
+    failure_window_seconds: 900 # 失败计数滑动窗口（15 分钟）
+    lock_base_seconds: 900 # 首次锁定 15 分钟
+    lock_max_seconds: 3600 # 封顶 1 小时
+
+# IP 地理位置离线库（ip2region v4 xdb，IPv4）；相对路径会在当前目录与上级目录查找
+ipdb:
+  path: ipdata/ip2region_v4.xdb
+
+database:
+  driver: sqlite # sqlite | mysql | postgres
+  sqlite:
+    path: ./data/panlite.db
+  mysql:
+    host: 127.0.0.1
+    port: 3306
+    user: panlite
+    password: '' # 建议 PANLITE_DATABASE_MYSQL_PASSWORD
+    dbname: panlite
+    charset: utf8mb4
+    parse_time: true
+    loc: Local
+  postgres:
+    host: 127.0.0.1
+    port: 5432
+    user: panlite
+    password: ''
+    dbname: panlite
+    sslmode: disable
+  max_open_conns: 20
+  max_idle_conns: 5
+
+log:
+  level: info # debug | info | warn | error
+  format: json # json | text
+  file: ./data/logs/panlite.log
+  max_size_mb: 50
+  max_backups: 5
+
+auth:
+  jwt_secret: '' # 生产必填，建议 PANLITE_AUTH_JWT_SECRET（≥32B 随机）
+  access_ttl: 30m
+  refresh_ttl: 168h
+  argon2: { time: 3, memory_mb: 64, threads: 4 }
+  register_mode: invite # open | invite | admin_only | closed
+  invite_codes: []
+  password_min_length: 8
+
+upload:
+  chunk_size_mb: 4
+  max_file_size_gb: 10
+  max_concurrent: 3
+  temp_dir: ./data/tmp
+  session_ttl: 24h
+  instant_enabled: true # 秒传 / 去重（SHA-256 内容寻址）
+
+storage:
+  default_driver: local
+  local_root: ./data/storage # 内容寻址对象库（原始字节，不加密）
+  avatar_dir: ./data/avatars # 用户头像（客户端裁剪后的图片，服务端不做图像处理）
+
+privacy:
+  unlock_ttl: 15m
+  unlock_max_ttl: 2h
+  max_failed_attempts: 5
+  # 仅访问门禁，文件不加密；无 encryption 配置项
+
+share:
+  default_expire_days: 7 # 0 = 默认永久
+  token_length: 16
+  max_downloads_default: 0 # 0 = 不限
+
+trash:
+  retention_days: 30
+  count_in_quota: true
+
+task:
+  workers: 4
+
+mail:
+  enabled: false
+  host: ''
+  port: 465
+  user: ''
+  password: ''
+  from: ''
+  ssl: true
+
+security:
+  master_key: '' # 可选：加密敏感配置(AK/SK等)的主密钥，建议 PANLITE_SECURITY_MASTER_KEY
+  trusted_proxies: ['127.0.0.1']

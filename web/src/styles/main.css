@@ -1,0 +1,84 @@
+@import 'tailwindcss';
+
+/* DaisyUI 5 + Tailwind 4（CSS-first，docs/05 §1.1） */
+@plugin 'daisyui' {
+  themes:
+    panlite --default,
+    dark --prefersdark;
+  logs: false;
+}
+
+@plugin 'daisyui/theme' {
+  name: 'panlite';
+  default: true;
+  prefersdark: false;
+  color-scheme: light;
+
+  /* Nextcloud 蓝 */
+  --color-primary: #0082c9;
+  --color-primary-content: #ffffff;
+  --color-secondary: #006aa3;
+  --color-secondary-content: #ffffff;
+  --color-accent: #00a2e8;
+  --color-accent-content: #ffffff;
+  --color-neutral: #222222;
+  --color-neutral-content: #ffffff;
+
+  --color-base-100: #ffffff;
+  --color-base-200: #f5f5f5;
+  --color-base-300: #ededed;
+  --color-base-content: #222222;
+
+  --color-info: #0082c9;
+  --color-info-content: #ffffff;
+  --color-success: #16a34a;
+  --color-success-content: #ffffff;
+  --color-warning: #d97706;
+  --color-warning-content: #ffffff;
+  --color-error: #dc2626;
+  --color-error-content: #ffffff;
+
+  --radius-selector: 1rem;
+  --radius-field: 0.5rem;
+  --radius-box: 0.5rem;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  font-family: -apple-system, 'Segoe UI', 'Noto Sans SC', sans-serif;
+}
+
+/* v-tooltip 悬浮提示浮层（挂到 body，fixed 定位，见 src/directives/tooltip.js） */
+.panlite-tooltip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 120;
+  width: max-content;
+  max-width: 20rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-field, 0.5rem);
+  background-color: var(--color-neutral);
+  color: var(--color-neutral-content);
+  font-size: 0.8125rem;
+  line-height: 1.25;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.15s ease;
+}
+
+.panlite-tooltip.is-visible {
+  opacity: 1;
+  visibility: visible;
+}
