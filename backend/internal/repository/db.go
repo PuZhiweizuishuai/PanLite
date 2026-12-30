@@ -67,6 +67,12 @@ func Open(cfg config.DatabaseConfig) (*gorm.DB, error) {
 	}
 	sqlDB.SetMaxOpenConns(cfg.MaxOpenConns)
 	sqlDB.SetMaxIdleConns(cfg.MaxIdleConns)
+	if cfg.Driver == "sqlite" {
+		// SQLite 为单写者模型，多连接只会制造锁竞争（BUSY / BUSY_SNAPSHOT）；
+		// 限制为单连接，由 database/sql 在进程内排队交接，避免 SQLite busy 轮询等待。
+		sqlDB.SetMaxOpenConns(1)
+		sqlDB.SetMaxIdleConns(1)
+	}
 	sqlDB.SetConnMaxLifetime(time.Hour)
 	sqlDB.SetConnMaxIdleTime(10 * time.Minute)
 
@@ -80,19 +86,22 @@ func Open(cfg config.DatabaseConfig) (*gorm.DB, error) {
 }
 
 // sqliteDSN 为纯 Go SQLite（glebarez/go-sqlite）拼接连接串。
-// 默认启用 WAL 与 busy_timeout，提升并发读与写入等待表现（docs/09 §2）。
+// 默认启用 WAL、busy_timeout 与 _txlock=immediate：事务以 BEGIN IMMEDIATE 开启，
+// 一开始即获取写锁，并发写冲突时按 busy_timeout 排队等待，而不是读事务升级写事务
+// 时直接返回 SQLITE_BUSY_SNAPSHOT(517)（docs/09 §2）。
 func sqliteDSN(path string) string {
-	pragmas := []string{
-		"_pragma=busy_timeout(5000)",
+	params := []string{
+		"_pragma=busy_timeout(10000)",
 		"_pragma=journal_mode(WAL)",
 		"_pragma=foreign_keys(1)",
 		"_pragma=synchronous(NORMAL)",
+		"_txlock=immediate",
 	}
 	sep := "?"
 	if strings.Contains(path, "?") {
 		sep = "&"
 	}
-	return path + sep + strings.Join(pragmas, "&")
+	return path + sep + strings.Join(params, "&")
 }
 
 // mysqlDSN 拼接 go-sql-driver/mysql DSN；multiStatements 供迁移脚本与批量语句使用。

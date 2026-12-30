@@ -1,9 +1,14 @@
 package repository
 
 import (
+	"context"
+	"database/sql"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"gorm.io/gorm"
 
 	"panlite/internal/config"
 )
@@ -157,14 +162,67 @@ func TestSQLiteDSN(t *testing.T) {
 	dsn := sqliteDSN("./data/panlite.db")
 	for _, want := range []string{
 		"./data/panlite.db?",
-		"_pragma=busy_timeout(5000)",
+		"_pragma=busy_timeout(10000)",
 		"_pragma=journal_mode(WAL)",
 		"_pragma=foreign_keys(1)",
+		"_pragma=synchronous(NORMAL)",
+		"_txlock=immediate",
 	} {
 		if !strings.Contains(dsn, want) {
 			t.Fatalf("sqliteDSN() = %q, want substring %q", dsn, want)
 		}
 	}
+}
+
+func TestSQLiteSingleConnection(t *testing.T) {
+	cfg := config.Default().Database
+	cfg.Driver = "sqlite"
+	cfg.SQLite.Path = filepath.Join(t.TempDir(), "single.db")
+	cfg.MaxOpenConns = 20
+	cfg.MaxIdleConns = 5
+
+	db, err := Open(cfg)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("db.DB() error = %v", err)
+	}
+	defer sqlDB.Close()
+	if got := sqlDB.Stats().MaxOpenConnections; got != 1 {
+		t.Fatalf("SQLite MaxOpenConns = %d, want 1", got)
+	}
+	if err := db.Exec("CREATE TABLE IF NOT EXISTS lock_check (id INTEGER PRIMARY KEY, v TEXT)").Error; err != nil {
+		t.Fatalf("create table error = %v", err)
+	}
+
+	// 写事务应以 BEGIN IMMEDIATE 开启：另一个连接持有写锁时，事务应等待而不是立刻返回 517
+	other, err := sql.Open("sqlite", sqliteDSN(cfg.SQLite.Path))
+	if err != nil {
+		t.Fatalf("open other conn error = %v", err)
+	}
+	defer other.Close()
+	conn, err := other.Conn(context.Background())
+	if err != nil {
+		t.Fatalf("other.Conn() error = %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatalf("other BEGIN IMMEDIATE error = %v", err)
+	}
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		_, _ = conn.ExecContext(context.Background(), "COMMIT")
+		close(released)
+	}()
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return tx.Exec("INSERT INTO lock_check (v) VALUES (?)", "ok").Error
+	}); err != nil {
+		t.Fatalf("transaction should wait for lock then succeed, got %v", err)
+	}
+	<-released
 }
 
 func TestMySQLDSN(t *testing.T) {

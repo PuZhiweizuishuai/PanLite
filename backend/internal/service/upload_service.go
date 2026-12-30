@@ -752,6 +752,10 @@ func (u *UploadService) Complete(ctx context.Context, userID uint64, sid string,
 
 	created := false
 	var dto *FileDTO
+	// 审计日志在事务提交后写入（失败不影响业务，也避免拉长写事务持锁时间），这里先记录所需字段
+	var auditFileID uint64
+	var auditFileName string
+	var auditFileSize int64
 	err = u.store.Transaction(ctx, func(tx *repository.Store) error {
 		cur, err := tx.Uploads.FindSession(ctx, sid)
 		if err != nil {
@@ -817,6 +821,9 @@ func (u *UploadService) Complete(ctx context.Context, userID uint64, sid string,
 			return err
 		}
 		created = true
+		auditFileID = f.ID
+		auditFileName = name
+		auditFileSize = cur.FileSize
 		if err := tx.Uploads.UpdateSessionFields(ctx, sid, map[string]any{
 			"status": model.UploadStatusDone, "file_id": f.ID, "object_key": objectKey,
 		}); err != nil {
@@ -825,9 +832,6 @@ func (u *UploadService) Complete(ctx context.Context, userID uint64, sid string,
 		if err := tx.Uploads.DeleteParts(ctx, sid); err != nil {
 			return err
 		}
-		writeAudit(ctx, tx, u.logger, meta, userID, "file.upload", "file", f.ID, map[string]any{
-			"name": name, "size": cur.FileSize, "sha256": hashHex, "dedup": reused, "session_id": sid,
-		})
 		d := toFileDTO(f)
 		dto = &d
 		return nil
@@ -841,6 +845,11 @@ func (u *UploadService) Complete(ctx context.Context, userID uint64, sid string,
 			}
 		}
 		return nil, err
+	}
+	if created {
+		writeAudit(ctx, u.store, u.logger, meta, userID, "file.upload", "file", auditFileID, map[string]any{
+			"name": auditFileName, "size": auditFileSize, "sha256": hashHex, "dedup": reused, "session_id": sid,
+		})
 	}
 	// 收尾：清理临时分片目录；skip 场景若本次新落盘对象无人引用则删除
 	_ = os.RemoveAll(dir)

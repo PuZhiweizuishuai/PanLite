@@ -3,7 +3,7 @@ node_modules/
 web/node_modules/
 coverage/
 *.log
-
+data/
 # 环境变量与本地密钥
 .env
 .env.*
