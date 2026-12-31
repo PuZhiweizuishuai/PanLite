@@ -43,6 +43,7 @@ type updateSettingsRequest struct {
 	PasswordMinLength      *int    `json:"password_min_length"`
 	ShareDefaultExpireDays *int    `json:"share_default_expire_days"`
 	ShareMaxDownloads      *int    `json:"share_max_downloads"`
+	ShareDirectEnabled     *bool   `json:"share_direct_enabled"`
 	ThumbnailEnabled       *bool   `json:"thumbnail_enabled"`
 	AllocationStrategy     *string `json:"allocation_strategy"`
 	MailEnabled            *bool   `json:"mail_enabled"`
@@ -53,6 +54,14 @@ type updateSettingsRequest struct {
 	MailFrom               *string `json:"mail_from"`
 	MailSSL                *bool   `json:"mail_ssl"`
 	ChatEnabled            *bool   `json:"chat_enabled"`
+	OfflineEnabled         *bool   `json:"offline_enabled"`
+	OfflineDownloader      *string `json:"offline_downloader"`
+	OfflineAria2RPCURL     *string `json:"offline_aria2_rpc_url"`
+	OfflineAria2Secret     *string `json:"offline_aria2_secret"`
+	OfflineQBittorrentURL  *string `json:"offline_qbittorrent_url"`
+	OfflineQBittorrentUser *string `json:"offline_qbittorrent_username"`
+	OfflineQBittorrentPass *string `json:"offline_qbittorrent_password"`
+	OfflineDownloadDir     *string `json:"offline_download_dir"`
 }
 
 // UpdateSettings PUT /api/v1/admin/settings：更新系统设置（热生效，需 setting:manage）。
@@ -76,6 +85,7 @@ func (h *AdminHandler) UpdateSettings(c *gin.Context) {
 		PasswordMinLength:      req.PasswordMinLength,
 		ShareDefaultExpireDays: req.ShareDefaultExpireDays,
 		ShareMaxDownloads:      req.ShareMaxDownloads,
+		ShareDirectEnabled:     req.ShareDirectEnabled,
 		ThumbnailEnabled:       req.ThumbnailEnabled,
 		AllocationStrategy:     req.AllocationStrategy,
 		MailEnabled:            req.MailEnabled,
@@ -86,6 +96,14 @@ func (h *AdminHandler) UpdateSettings(c *gin.Context) {
 		MailFrom:               req.MailFrom,
 		MailSSL:                req.MailSSL,
 		ChatEnabled:            req.ChatEnabled,
+		OfflineEnabled:         req.OfflineEnabled,
+		OfflineDownloader:      req.OfflineDownloader,
+		OfflineAria2RPCURL:     req.OfflineAria2RPCURL,
+		OfflineAria2Secret:     req.OfflineAria2Secret,
+		OfflineQBittorrentURL:  req.OfflineQBittorrentURL,
+		OfflineQBittorrentUser: req.OfflineQBittorrentUser,
+		OfflineQBittorrentPass: req.OfflineQBittorrentPass,
+		OfflineDownloadDir:     req.OfflineDownloadDir,
 	})
 	if err != nil {
 		response.Fail(c, err)

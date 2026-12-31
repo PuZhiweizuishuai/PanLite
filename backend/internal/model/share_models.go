@@ -6,6 +6,8 @@ import "time"
 const (
 	ShareKindPublic   = "public"
 	ShareKindInternal = "internal"
+	// ShareKindDirect 直链分享（对象存储风格）：访问直链地址直接返回文件内容，无落地页。
+	ShareKindDirect = "direct"
 )
 
 // 分享状态（shares.status）。
@@ -31,10 +33,13 @@ const (
 	ShareActionView     = "view"
 	ShareActionDownload = "download"
 	ShareActionUnlock   = "unlock"
+	// ShareActionDirect 直链访问（对象存储风格直链接口每次成功响应记录一次）。
+	ShareActionDirect = "direct"
 )
 
 // Share 分享记录（docs/03 §3.9）。
-// kind=public 为公开链接分享；kind=internal 为内部分享（目标见 share_targets）。
+// kind=public 为公开链接分享；kind=internal 为内部分享（目标见 share_targets）；
+// kind=direct 为直链分享（仅单文件，需独立权限 share:direct 且管理后台开启）。
 type Share struct {
 	ID            uint64     `gorm:"column:id;primaryKey"`
 	Token         string     `gorm:"column:token;size:32"`

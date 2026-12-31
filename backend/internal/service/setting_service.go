@@ -14,6 +14,7 @@ import (
 	"panlite/internal/config"
 	"panlite/internal/mail"
 	"panlite/internal/model"
+	"panlite/internal/offline"
 	"panlite/internal/pkg/cryptoutil"
 	errs "panlite/internal/pkg/errors"
 	"panlite/internal/repository"
@@ -29,6 +30,8 @@ const (
 	SettingInviteCodes        = "auth.invite_codes"
 	SettingShareDefaultExpire = "share.default_expire_days"
 	SettingShareMaxDownloads  = "share.max_downloads"
+	// SettingShareDirectEnabled 直链分享总开关（默认关闭，需管理员在管理后台开启，热生效）。
+	SettingShareDirectEnabled = "share.direct_enabled"
 	SettingSiteNameGroup      = "site"
 	SettingSecurityGroup      = "security"
 
@@ -41,6 +44,17 @@ const (
 	SettingMailFrom     = "mail.from"
 	SettingMailSSL      = "mail.ssl"
 	SettingMailGroup    = "mail"
+
+	// 离线下载配置：管理后台修改后热生效；aria2 secret 与 qBittorrent 密码使用主密钥加密存储。
+	SettingOfflineEnabled         = "offline.enabled"
+	SettingOfflineDownloader      = "offline.downloader"
+	SettingOfflineAria2RPCURL     = "offline.aria2_rpc_url"
+	SettingOfflineAria2Secret     = "offline.aria2_secret"
+	SettingOfflineQBittorrentURL  = "offline.qbittorrent_url"
+	SettingOfflineQBittorrentUser = "offline.qbittorrent_username"
+	SettingOfflineQBittorrentPass = "offline.qbittorrent_password"
+	SettingOfflineDownloadDir     = "offline.download_dir"
+	SettingOfflineGroup           = "offline"
 )
 
 // SettingService 负责系统设置的读取 / 更新与「热生效」取值（数据库设置优先，缺失时回退 config.yml 默认值）。
@@ -85,6 +99,8 @@ type AdminSettingsDTO struct {
 	PasswordMinLength      int    `json:"password_min_length"`
 	ShareDefaultExpireDays int    `json:"share_default_expire_days"`
 	ShareMaxDownloads      int    `json:"share_max_downloads"`
+	// ShareDirectEnabled 直链分享功能总开关（默认关闭，管理员在后台开启；开启后拥有 share:direct 权限的用户可创建直链分享）。
+	ShareDirectEnabled bool `json:"share_direct_enabled"`
 	// ThumbnailEnabled 是否为后续上传的图片生成缩略图（默认关闭）。
 	ThumbnailEnabled bool `json:"thumbnail_enabled"`
 	// AllocationStrategy 系统级存储池分配策略：fill_first（默认，顺序填充满后切换）/ most_available（剩余空间优先）。
@@ -99,6 +115,15 @@ type AdminSettingsDTO struct {
 	MailPasswordSet bool   `json:"mail_password_set"`
 	// ChatEnabled 即时聊天功能总开关（仅超级管理员可修改）。
 	ChatEnabled bool `json:"chat_enabled"`
+	// 离线下载配置：敏感凭据不回传明文，仅返回是否已设置。
+	OfflineEnabled                bool   `json:"offline_enabled"`
+	OfflineDownloader             string `json:"offline_downloader"`
+	OfflineAria2RPCURL            string `json:"offline_aria2_rpc_url"`
+	OfflineAria2SecretSet         bool   `json:"offline_aria2_secret_set"`
+	OfflineQBittorrentURL         string `json:"offline_qbittorrent_url"`
+	OfflineQBittorrentUsername    string `json:"offline_qbittorrent_username"`
+	OfflineQBittorrentPasswordSet bool   `json:"offline_qbittorrent_password_set"`
+	OfflineDownloadDir            string `json:"offline_download_dir"`
 }
 
 // UpdateSettingsInput 是 PUT /admin/settings 的输入（nil 表示不修改）。
@@ -112,6 +137,7 @@ type UpdateSettingsInput struct {
 	PasswordMinLength      *int    `json:"password_min_length"`
 	ShareDefaultExpireDays *int    `json:"share_default_expire_days"`
 	ShareMaxDownloads      *int    `json:"share_max_downloads"`
+	ShareDirectEnabled     *bool   `json:"share_direct_enabled"`
 	ThumbnailEnabled       *bool   `json:"thumbnail_enabled"`
 	AllocationStrategy     *string `json:"allocation_strategy"`
 	MailEnabled            *bool   `json:"mail_enabled"`
@@ -122,6 +148,14 @@ type UpdateSettingsInput struct {
 	MailFrom               *string `json:"mail_from"`
 	MailSSL                *bool   `json:"mail_ssl"`
 	ChatEnabled            *bool   `json:"chat_enabled"`
+	OfflineEnabled         *bool   `json:"offline_enabled"`
+	OfflineDownloader      *string `json:"offline_downloader"`
+	OfflineAria2RPCURL     *string `json:"offline_aria2_rpc_url"`
+	OfflineAria2Secret     *string `json:"offline_aria2_secret"`
+	OfflineQBittorrentURL  *string `json:"offline_qbittorrent_url"`
+	OfflineQBittorrentUser *string `json:"offline_qbittorrent_username"`
+	OfflineQBittorrentPass *string `json:"offline_qbittorrent_password"`
+	OfflineDownloadDir     *string `json:"offline_download_dir"`
 }
 
 // Get 返回当前全部可见设置。
@@ -136,6 +170,7 @@ func (s *SettingService) Get(ctx context.Context) (*AdminSettingsDTO, error) {
 		PasswordMinLength:      s.PasswordMinLength(ctx),
 		ShareDefaultExpireDays: s.ShareDefaultExpireDays(ctx),
 		ShareMaxDownloads:      s.ShareMaxDownloads(ctx),
+		ShareDirectEnabled:     s.ShareDirectEnabled(ctx),
 		ThumbnailEnabled:       s.ThumbnailEnabled(ctx),
 		AllocationStrategy:     s.StorageAllocationStrategy(ctx),
 		ChatEnabled:            s.ChatEnabled(ctx),
@@ -148,6 +183,15 @@ func (s *SettingService) Get(ctx context.Context) (*AdminSettingsDTO, error) {
 	dto.MailFrom = mailCfg.From
 	dto.MailSSL = mailCfg.SSL
 	dto.MailPasswordSet = mailCfg.Password != ""
+	offlineCfg := s.OfflineConfig(ctx)
+	dto.OfflineEnabled = s.OfflineEnabled(ctx)
+	dto.OfflineDownloader = offlineCfg.Downloader
+	dto.OfflineAria2RPCURL = offlineCfg.Aria2RPCURL
+	dto.OfflineAria2SecretSet = offlineCfg.Aria2Secret != ""
+	dto.OfflineQBittorrentURL = offlineCfg.QBittorrentURL
+	dto.OfflineQBittorrentUsername = offlineCfg.QBittorrentUsername
+	dto.OfflineQBittorrentPasswordSet = offlineCfg.QBittorrentPassword != ""
+	dto.OfflineDownloadDir = offlineCfg.DownloadDir
 	return dto, nil
 }
 
@@ -253,6 +297,13 @@ func (s *SettingService) Update(ctx context.Context, meta RequestMeta, actorID u
 			group string
 			value any
 		}{SettingShareMaxDownloads, "share", *in.ShareMaxDownloads})
+	}
+	if in.ShareDirectEnabled != nil {
+		updates = append(updates, struct {
+			key   string
+			group string
+			value any
+		}{SettingShareDirectEnabled, "share", *in.ShareDirectEnabled})
 	}
 	if in.ThumbnailEnabled != nil {
 		updates = append(updates, struct {
@@ -399,6 +450,138 @@ func (s *SettingService) Update(ctx context.Context, meta RequestMeta, actorID u
 		}
 		if err := validateEmail(sender); err != nil {
 			return nil, validationError("发件人邮箱格式不正确")
+		}
+	}
+
+	// 离线下载配置：逐项校验后写入；启用时要求所选下载器配置完整。
+	offlineNext := s.OfflineConfig(ctx)
+	offlineTouched := false
+	if in.OfflineEnabled != nil {
+		offlineTouched = true
+		updates = append(updates, struct {
+			key   string
+			group string
+			value any
+		}{SettingOfflineEnabled, SettingOfflineGroup, *in.OfflineEnabled})
+	}
+	offlineEnabledNext := s.OfflineEnabled(ctx)
+	if in.OfflineEnabled != nil {
+		offlineEnabledNext = *in.OfflineEnabled
+	}
+	if in.OfflineDownloader != nil {
+		dl := strings.ToLower(strings.TrimSpace(*in.OfflineDownloader))
+		if dl == "" {
+			dl = offline.DownloaderAria2
+		}
+		if dl != offline.DownloaderAria2 && dl != offline.DownloaderQBittorrent {
+			return nil, validationError("离线下载器仅支持 aria2 或 qbittorrent")
+		}
+		offlineNext.Downloader = dl
+		offlineTouched = true
+		updates = append(updates, struct {
+			key   string
+			group string
+			value any
+		}{SettingOfflineDownloader, SettingOfflineGroup, dl})
+	}
+	if in.OfflineAria2RPCURL != nil {
+		u := strings.TrimSpace(*in.OfflineAria2RPCURL)
+		if len(u) > 512 {
+			return nil, validationError("aria2 RPC 地址不能超过 512 个字符")
+		}
+		if u != "" {
+			if err := validateOfflineHTTPURL(u); err != nil {
+				return nil, validationError("aria2 RPC 地址" + err.Error())
+			}
+		}
+		offlineNext.Aria2RPCURL = u
+		offlineTouched = true
+		updates = append(updates, struct {
+			key   string
+			group string
+			value any
+		}{SettingOfflineAria2RPCURL, SettingOfflineGroup, u})
+	}
+	if in.OfflineAria2Secret != nil {
+		secret := *in.OfflineAria2Secret
+		if len(secret) > 512 {
+			return nil, validationError("aria2 RPC 密钥不能超过 512 个字符")
+		}
+		if secret != "" {
+			offlineNext.Aria2Secret = secret
+			offlineTouched = true
+			updates = append(updates, struct {
+				key   string
+				group string
+				value any
+			}{SettingOfflineAria2Secret, SettingOfflineGroup, s.cipher.Encrypt(secret)})
+		}
+	}
+	if in.OfflineQBittorrentURL != nil {
+		u := strings.TrimRight(strings.TrimSpace(*in.OfflineQBittorrentURL), "/")
+		if len(u) > 512 {
+			return nil, validationError("qBittorrent WebUI 地址不能超过 512 个字符")
+		}
+		if u != "" {
+			if err := validateOfflineHTTPURL(u); err != nil {
+				return nil, validationError("qBittorrent WebUI 地址" + err.Error())
+			}
+		}
+		offlineNext.QBittorrentURL = u
+		offlineTouched = true
+		updates = append(updates, struct {
+			key   string
+			group string
+			value any
+		}{SettingOfflineQBittorrentURL, SettingOfflineGroup, u})
+	}
+	if in.OfflineQBittorrentUser != nil {
+		username := strings.TrimSpace(*in.OfflineQBittorrentUser)
+		if len(username) > 255 {
+			return nil, validationError("qBittorrent 用户名不能超过 255 个字符")
+		}
+		offlineNext.QBittorrentUsername = username
+		offlineTouched = true
+		updates = append(updates, struct {
+			key   string
+			group string
+			value any
+		}{SettingOfflineQBittorrentUser, SettingOfflineGroup, username})
+	}
+	if in.OfflineQBittorrentPass != nil {
+		password := *in.OfflineQBittorrentPass
+		if len(password) > 512 {
+			return nil, validationError("qBittorrent 密码不能超过 512 个字符")
+		}
+		if password != "" {
+			offlineNext.QBittorrentPassword = password
+			offlineTouched = true
+			updates = append(updates, struct {
+				key   string
+				group string
+				value any
+			}{SettingOfflineQBittorrentPass, SettingOfflineGroup, s.cipher.Encrypt(password)})
+		}
+	}
+	if in.OfflineDownloadDir != nil {
+		dir := strings.TrimSpace(*in.OfflineDownloadDir)
+		if len(dir) > 512 {
+			return nil, validationError("下载目录不能超过 512 个字符")
+		}
+		offlineNext.DownloadDir = dir
+		offlineTouched = true
+		updates = append(updates, struct {
+			key   string
+			group string
+			value any
+		}{SettingOfflineDownloadDir, SettingOfflineGroup, dir})
+	}
+	if offlineTouched {
+		offlineNext.Normalize()
+		if offlineEnabledNext {
+			if err := offlineNext.Validate(); err != nil {
+				return nil, validationError("开启离线下载前请先完整配置所选下载器：" + err.Error())
+			}
 		}
 	}
 
@@ -572,6 +755,15 @@ func (s *SettingService) ShareMaxDownloads(ctx context.Context) int {
 	return s.cfg.Share.MaxDownloads
 }
 
+// ShareDirectEnabled 返回直链分享功能是否开启（默认关闭，需管理员在管理后台开启）。
+func (s *SettingService) ShareDirectEnabled(ctx context.Context) bool {
+	v, ok, err := s.store.Settings.GetInt64(ctx, SettingShareDirectEnabled)
+	if err != nil || !ok {
+		return false
+	}
+	return v != 0
+}
+
 // ThumbnailEnabled 返回是否为后续上传的图片生成缩略图（默认关闭）。
 func (s *SettingService) ThumbnailEnabled(ctx context.Context) bool {
 	v, ok, err := s.store.Settings.GetInt64(ctx, model.SettingThumbnailEnabled)
@@ -653,6 +845,59 @@ func (s *SettingService) MailEnabled(ctx context.Context) bool {
 		sender = strings.TrimSpace(cfg.User)
 	}
 	return sender != ""
+}
+
+// OfflineEnabled 返回离线下载功能是否开启（默认关闭，需管理员在管理后台开启）。
+func (s *SettingService) OfflineEnabled(ctx context.Context) bool {
+	v, ok, err := s.store.Settings.GetInt64(ctx, SettingOfflineEnabled)
+	if err != nil || !ok {
+		return false
+	}
+	return v != 0
+}
+
+// OfflineConfig 返回当前生效的离线下载器配置（含解密后的敏感凭据）。
+func (s *SettingService) OfflineConfig(ctx context.Context) offline.Config {
+	cfg := offline.Config{Downloader: offline.DownloaderAria2}
+	if v, ok, err := s.store.Settings.GetString(ctx, SettingOfflineDownloader); err == nil && ok && strings.TrimSpace(v) != "" {
+		cfg.Downloader = v
+	}
+	if v, ok, err := s.store.Settings.GetString(ctx, SettingOfflineAria2RPCURL); err == nil && ok {
+		cfg.Aria2RPCURL = v
+	}
+	if v, ok, err := s.store.Settings.GetString(ctx, SettingOfflineAria2Secret); err == nil && ok {
+		cfg.Aria2Secret = s.cipher.Decrypt(v)
+	}
+	if v, ok, err := s.store.Settings.GetString(ctx, SettingOfflineQBittorrentURL); err == nil && ok {
+		cfg.QBittorrentURL = v
+	}
+	if v, ok, err := s.store.Settings.GetString(ctx, SettingOfflineQBittorrentUser); err == nil && ok {
+		cfg.QBittorrentUsername = v
+	}
+	if v, ok, err := s.store.Settings.GetString(ctx, SettingOfflineQBittorrentPass); err == nil && ok {
+		cfg.QBittorrentPassword = s.cipher.Decrypt(v)
+	}
+	if v, ok, err := s.store.Settings.GetString(ctx, SettingOfflineDownloadDir); err == nil && ok {
+		cfg.DownloadDir = v
+	}
+	cfg.Normalize()
+	return cfg
+}
+
+// OfflineConfigured 判断当前下载器配置是否完整可用（不检查开关）。
+func (s *SettingService) OfflineConfigured(ctx context.Context) bool {
+	return s.OfflineConfig(ctx).Validate() == nil
+}
+
+func validateOfflineHTTPURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return errors.New("格式不正确，应为 http(s)://host:port/path")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("仅支持 http 或 https 协议")
+	}
+	return nil
 }
 
 // SendTestMail 使用当前已保存的邮箱配置向指定地址发送一封测试邮件。

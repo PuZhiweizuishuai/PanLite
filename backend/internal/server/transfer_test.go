@@ -9,9 +9,10 @@ import (
 
 // testTransferList 是 GET /transfers 的返回结构。
 type testTransferList struct {
-	Items        []testTransferTask `json:"items"`
-	ImportActive int64              `json:"import_active"`
-	ExportActive int64              `json:"export_active"`
+	Items         []testTransferTask `json:"items"`
+	ImportActive  int64              `json:"import_active"`
+	ExportActive  int64              `json:"export_active"`
+	OfflineActive int64              `json:"offline_active"`
 }
 
 // TestTransferListLifecycle 覆盖传输列表完整生命周期：

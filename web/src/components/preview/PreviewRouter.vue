@@ -36,6 +36,13 @@ const props = defineProps({
   editing: { type: Boolean, default: false },
   /** 压缩包预览是否允许展示解压入口（只读 / 挂载空间场景为 false）。 */
   allowExtract: { type: Boolean, default: false },
+  /**
+   * 外部预览数据源（分享落地页等免登录 / 非 /files 接口场景）：
+   * { getPreviewUrl(file): Promise<meta>, getContent(file): Promise<content> }。
+   * 传入后替代 /files 与挂载空间接口，meta 结构与 preview-url 返回一致
+   * （{ supported, kind, mode: 'url'|'api', url?, name, size }）。
+   */
+  source: { type: Object, default: null },
 })
 
 const emit = defineEmits([
@@ -79,9 +86,10 @@ const sourceKey = computed(() =>
   isMount.value ? `mount:${props.policyId}:${props.file?.path || ''}` : props.file?.id || '',
 )
 
-/** 当前文件是否支持在线编辑：文本 / 代码 / Markdown 且原文已成功加载（详情侧栏 compact 模式不编辑）。 */
+/** 当前文件是否支持在线编辑：文本 / 代码 / Markdown 且原文已成功加载（详情侧栏 compact 模式不编辑；外部数据源只读）。 */
 const editable = computed(
   () =>
+    !props.source &&
     !props.compact &&
     supported.value &&
     meta.value?.mode === 'api' &&
@@ -110,15 +118,19 @@ async function load(force = false) {
   meta.value = null
   contentData.value = null
   try {
-    const nextMeta = isMount.value
-      ? await getMountPreviewUrl(props.policyId, props.file.path)
-      : await getPreviewUrl(props.file.id)
+    const nextMeta = props.source
+      ? await props.source.getPreviewUrl(props.file)
+      : isMount.value
+        ? await getMountPreviewUrl(props.policyId, props.file.path)
+        : await getPreviewUrl(props.file.id)
     if (seq !== requestSeq) return
     meta.value = nextMeta
     if (nextMeta.supported && nextMeta.mode === 'api') {
-      const content = isMount.value
-        ? await getMountContent(props.policyId, props.file.path)
-        : await getFileContent(props.file.id)
+      const content = props.source
+        ? await props.source.getContent(props.file)
+        : isMount.value
+          ? await getMountContent(props.policyId, props.file.path)
+          : await getFileContent(props.file.id)
       if (seq !== requestSeq) return
       contentData.value = content
     } else if (nextMeta.supported && nextMeta.url) {
@@ -249,7 +261,7 @@ watch(
 
     <template v-else-if="meta">
       <ArchivePreview
-        v-if="previewKind === 'archive' && !isMount"
+        v-if="previewKind === 'archive' && !isMount && !source"
         :file="file"
         :compact="compact"
         :allow-extract="allowExtract"

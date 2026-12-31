@@ -4,17 +4,20 @@ import { onClickOutside } from '@vueuse/core'
 import Icon from '@/components/common/Icon.vue'
 import { useUploadStore } from '@/stores/upload'
 import { useTransfersStore } from '@/stores/transfers'
+import { useUserStore } from '@/stores/user'
 import { formatBytes } from '@/utils/format'
 import TransferTaskItem from './TransferTaskItem.vue'
 
 /**
  * 传输列表弹框（docs/05 §4.2，对标百度网盘）：顶栏右上角入口展开，分为
  * - 上传任务：本地电脑 → 全部文件（浏览器分片上传队列）+ 全部文件 → 挂载空间（服务端后台导出）；
- * - 下载任务：挂载空间 → 全部文件（服务端后台导入）。
+ * - 下载任务：挂载空间 → 全部文件（服务端后台导入）；
+ * - 离线下载：磁力链 / HTTP / 种子由 aria2 或 qBittorrent 下载后导入全部文件（需独立权限）。
  * 服务端任务点击保存后即入队后台执行，此处轮询展示进度，支持取消 / 重试 / 移除 / 清理。
  */
 const upload = useUploadStore()
 const transfers = useTransfersStore()
+const user = useUserStore()
 const panelRef = ref(null)
 
 // 点击弹框外部关闭（顶栏入口按钮除外，避免「关闭后立即被 toggle 重新打开」）
@@ -48,9 +51,19 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 
 const uploadCount = computed(() => upload.items.length + transfers.exportItems.length)
 const downloadCount = computed(() => transfers.importItems.length)
-const busyTotal = computed(
-  () => upload.activeCount + upload.pendingCount + transfers.activeCount,
+const offlineCount = computed(() => transfers.offlineItems.length)
+// 离线下载为独立权限：管理员已开启离线下载功能，且（有 offline:use 权限或存在历史离线任务）时显示分栏
+const showOfflineTab = computed(
+  () =>
+    user.offlineEnabled &&
+    (user.hasPermission('offline:use') ||
+      transfers.offlineItems.length > 0 ||
+      transfers.offlineActive > 0),
 )
+watch(showOfflineTab, (show) => {
+  if (!show && transfers.activeTab === 'offline') transfers.activeTab = 'download'
+})
+const busyTotal = computed(() => upload.activeCount + upload.pendingCount + transfers.activeCount)
 const summary = computed(() =>
   busyTotal.value > 0 ? `${busyTotal.value} 个任务进行中` : '暂无进行中的任务',
 )
@@ -96,7 +109,8 @@ function uploadIcon(item) {
 function uploadToneClass(item) {
   if (item.status === 'done' || item.instant) return 'bg-success/10 text-success'
   if (item.status === 'error') return 'bg-error/10 text-error'
-  if (item.status === 'canceled' || item.status === 'paused') return 'bg-base-200 text-base-content/40'
+  if (item.status === 'canceled' || item.status === 'paused')
+    return 'bg-base-200 text-base-content/40'
   return 'bg-primary/10 text-primary'
 }
 
@@ -114,7 +128,9 @@ const ACTION_BTN =
   >
     <!-- 头部：图标 + 标题 / 进行中摘要 + 清理 / 关闭 -->
     <div class="flex shrink-0 items-center gap-2.5 border-b border-base-300 px-4 py-3">
-      <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+      <span
+        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"
+      >
         <Icon name="transfer" :size="18" />
       </span>
       <div class="min-w-0 flex-1">
@@ -143,12 +159,17 @@ const ACTION_BTN =
 
     <!-- 分栏切换：分段式 tab（悬停手掌光标 + 高亮，激活态白底主色） -->
     <div class="shrink-0 border-b border-base-200 bg-base-200/40 px-3 py-2">
-      <div class="grid grid-cols-2 gap-1 rounded-lg bg-base-200 p-1" role="tablist" aria-label="传输任务分类">
+      <div
+        class="grid gap-1 rounded-lg bg-base-200 p-1"
+        :class="showOfflineTab ? 'grid-cols-3' : 'grid-cols-2'"
+        role="tablist"
+        aria-label="传输任务分类"
+      >
         <button
           type="button"
           role="tab"
           :aria-selected="transfers.activeTab === 'upload'"
-          class="flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors select-none"
+          class="flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[13px] font-medium transition-colors select-none"
           :class="
             transfers.activeTab === 'upload'
               ? 'bg-base-100 text-primary shadow-sm'
@@ -161,7 +182,11 @@ const ACTION_BTN =
           <span
             v-if="uploadCount"
             class="min-w-4 rounded-full px-1.5 text-center text-[10px] leading-4 font-semibold tabular-nums"
-            :class="transfers.activeTab === 'upload' ? 'bg-primary/10 text-primary' : 'bg-base-300 text-base-content/55'"
+            :class="
+              transfers.activeTab === 'upload'
+                ? 'bg-primary/10 text-primary'
+                : 'bg-base-300 text-base-content/55'
+            "
           >
             {{ uploadCount }}
           </span>
@@ -170,7 +195,7 @@ const ACTION_BTN =
           type="button"
           role="tab"
           :aria-selected="transfers.activeTab === 'download'"
-          class="flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors select-none"
+          class="flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[13px] font-medium transition-colors select-none"
           :class="
             transfers.activeTab === 'download'
               ? 'bg-base-100 text-primary shadow-sm'
@@ -183,9 +208,40 @@ const ACTION_BTN =
           <span
             v-if="downloadCount"
             class="min-w-4 rounded-full px-1.5 text-center text-[10px] leading-4 font-semibold tabular-nums"
-            :class="transfers.activeTab === 'download' ? 'bg-primary/10 text-primary' : 'bg-base-300 text-base-content/55'"
+            :class="
+              transfers.activeTab === 'download'
+                ? 'bg-primary/10 text-primary'
+                : 'bg-base-300 text-base-content/55'
+            "
           >
             {{ downloadCount }}
+          </span>
+        </button>
+        <button
+          v-if="showOfflineTab"
+          type="button"
+          role="tab"
+          :aria-selected="transfers.activeTab === 'offline'"
+          class="flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[13px] font-medium transition-colors select-none"
+          :class="
+            transfers.activeTab === 'offline'
+              ? 'bg-base-100 text-primary shadow-sm'
+              : 'text-base-content/60 hover:bg-base-300/70 hover:text-base-content'
+          "
+          @click="transfers.activeTab = 'offline'"
+        >
+          <Icon name="cloud-download" :size="15" />
+          <span>离线下载</span>
+          <span
+            v-if="offlineCount"
+            class="min-w-4 rounded-full px-1.5 text-center text-[10px] leading-4 font-semibold tabular-nums"
+            :class="
+              transfers.activeTab === 'offline'
+                ? 'bg-primary/10 text-primary'
+                : 'bg-base-300 text-base-content/55'
+            "
+          >
+            {{ offlineCount }}
           </span>
         </button>
       </div>
@@ -208,11 +264,18 @@ const ACTION_BTN =
                 <Icon :name="uploadIcon(item)" :size="17" />
               </span>
               <div class="min-w-0 flex-1">
-                <div class="truncate text-[13px] leading-5 font-medium" :title="item.relativePath || item.name">
+                <div
+                  class="truncate text-[13px] leading-5 font-medium"
+                  :title="item.relativePath || item.name"
+                >
                   {{ item.relativePath || item.name }}
                 </div>
-                <div class="mt-0.5 flex items-center gap-1 text-[11px] leading-4 text-base-content/55">
-                  <span class="shrink-0">{{ item.instant ? '秒传完成' : STATUS_LABEL[item.status] || item.status }}</span>
+                <div
+                  class="mt-0.5 flex items-center gap-1 text-[11px] leading-4 text-base-content/55"
+                >
+                  <span class="shrink-0">{{
+                    item.instant ? '秒传完成' : STATUS_LABEL[item.status] || item.status
+                  }}</span>
                   <span v-if="item.status !== 'done' && !item.instant" class="truncate">
                     · {{ formatBytes(item.uploadedBytes || 0) }} / {{ formatBytes(item.size) }}
                   </span>
@@ -303,25 +366,51 @@ const ACTION_BTN =
           v-if="!upload.items.length && !transfers.exportItems.length"
           class="flex flex-col items-center justify-center gap-2 px-4 py-12 text-center"
         >
-          <span class="flex h-12 w-12 items-center justify-center rounded-full bg-base-200 text-base-content/35">
+          <span
+            class="flex h-12 w-12 items-center justify-center rounded-full bg-base-200 text-base-content/35"
+          >
             <Icon name="upload" :size="22" />
           </span>
           <p class="text-xs text-base-content/45">暂无上传任务</p>
-          <p class="text-[11px] text-base-content/35">在「全部文件」上传文件，或上传到挂载空间后，任务会显示在这里</p>
+          <p class="text-[11px] text-base-content/35">
+            在「全部文件」上传文件，或上传到挂载空间后，任务会显示在这里
+          </p>
         </div>
       </template>
 
       <!-- 下载任务：挂载空间保存到全部文件（服务端后台导入） -->
-      <template v-else>
+      <template v-else-if="transfers.activeTab === 'download'">
         <ul v-if="transfers.importItems.length" class="divide-y divide-base-200">
           <TransferTaskItem v-for="it in transfers.importItems" :key="`srv-${it.id}`" :task="it" />
         </ul>
         <div v-else class="flex flex-col items-center justify-center gap-2 px-4 py-12 text-center">
-          <span class="flex h-12 w-12 items-center justify-center rounded-full bg-base-200 text-base-content/35">
+          <span
+            class="flex h-12 w-12 items-center justify-center rounded-full bg-base-200 text-base-content/35"
+          >
             <Icon name="download" :size="22" />
           </span>
           <p class="text-xs text-base-content/45">暂无下载任务</p>
-          <p class="text-[11px] text-base-content/35">在挂载空间点击「保存到我的文件」后，任务会显示在这里</p>
+          <p class="text-[11px] text-base-content/35">
+            在挂载空间点击「保存到我的文件」后，任务会显示在这里
+          </p>
+        </div>
+      </template>
+
+      <!-- 离线下载：磁力链 / HTTP / 种子由 aria2 或 qBittorrent 下载后导入全部文件 -->
+      <template v-else>
+        <ul v-if="transfers.offlineItems.length" class="divide-y divide-base-200">
+          <TransferTaskItem v-for="it in transfers.offlineItems" :key="`srv-${it.id}`" :task="it" />
+        </ul>
+        <div v-else class="flex flex-col items-center justify-center gap-2 px-4 py-12 text-center">
+          <span
+            class="flex h-12 w-12 items-center justify-center rounded-full bg-base-200 text-base-content/35"
+          >
+            <Icon name="cloud-download" :size="22" />
+          </span>
+          <p class="text-xs text-base-content/45">暂无离线下载任务</p>
+          <p class="text-[11px] text-base-content/35">
+            在「全部文件」点击「离线下载」，创建磁力链 / HTTP / 种子任务后，进度会显示在这里
+          </p>
         </div>
       </template>
     </div>

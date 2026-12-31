@@ -61,6 +61,7 @@ const (
 	CodeShareWrongPass    = 50003 // 密码错误
 	CodeShareLimitReached = 50004 // 超出下载次数
 	CodeShareNoDownload   = 50005 // 无下载权限
+	CodeShareDirectOff    = 50006 // 直链分享未开启
 
 	// 6000x 便签
 	CodeNoteNotFound      = 60001 // 不存在
@@ -79,14 +80,21 @@ const (
 	CodePolicyDisabled     = 80004 // 策略停用
 	CodeStorageFull        = 80005 // 所有存储池均已满 / 空间不足
 
+	// 8100x 离线下载
+	CodeOfflineDisabled          = 81001 // 离线下载未开启
+	CodeOfflineNotConfigured     = 81002 // 未配置可用下载器
+	CodeOfflineDownloaderError   = 81003 // 下载器请求失败
+	CodeOfflineSourceUnsupported = 81004 // 当前下载器不支持该来源类型
+	CodeOfflineSourceInvalid     = 81005 // 下载来源非法（磁力链 / URL / 种子文件）
+
 	// 9100x 即时聊天
-	CodeChatDisabled       = 91001 // 聊天功能未开启
-	CodeChatNotFound       = 91002 // 会话或消息不存在
-	CodeChatNotMember      = 91003 // 非会话成员
-	CodeChatTicketInvalid  = 91004 // WS ticket 无效 / 过期 / 已使用
-	CodeChatMessageTooBig  = 91005 // 消息内容过大
-	CodeChatRateLimited    = 91006 // 消息发送过于频繁
-	CodeChatTargetInvalid  = 91007 // 目标用户非法 / 会话成员不合法
+	CodeChatDisabled      = 91001 // 聊天功能未开启
+	CodeChatNotFound      = 91002 // 会话或消息不存在
+	CodeChatNotMember     = 91003 // 非会话成员
+	CodeChatTicketInvalid = 91004 // WS ticket 无效 / 过期 / 已使用
+	CodeChatMessageTooBig = 91005 // 消息内容过大
+	CodeChatRateLimited   = 91006 // 消息发送过于频繁
+	CodeChatTargetInvalid = 91007 // 目标用户非法 / 会话成员不合法
 
 	// 9000x 系统
 	CodeInvalidParams = 90001 // 参数校验失败
@@ -176,6 +184,7 @@ var (
 	ErrShareWrongPass    = New(CodeShareWrongPass, http.StatusForbidden, "分享密码错误")
 	ErrShareLimitReached = New(CodeShareLimitReached, http.StatusForbidden, "分享下载次数已达上限")
 	ErrShareNoDownload   = New(CodeShareNoDownload, http.StatusForbidden, "该分享不允许下载")
+	ErrShareDirectOff    = New(CodeShareDirectOff, http.StatusForbidden, "直链分享未开启，请联系管理员")
 
 	ErrNoteNotFound      = New(CodeNoteNotFound, http.StatusNotFound, "便签不存在")
 	ErrNoteContentTooBig = New(CodeNoteContentTooBig, http.StatusRequestEntityTooLarge, "便签内容过大")
@@ -190,6 +199,12 @@ var (
 	ErrStorageUnreachable = New(CodeStorageUnreachable, http.StatusBadGateway, "存储连通性检查失败")
 	ErrPolicyDisabled     = New(CodePolicyDisabled, http.StatusBadRequest, "存储策略已停用")
 	ErrStorageFull        = New(CodeStorageFull, http.StatusInsufficientStorage, "存储空间不足，所有存储池均已满")
+
+	ErrOfflineDisabled          = New(CodeOfflineDisabled, http.StatusForbidden, "离线下载未开启，请联系管理员")
+	ErrOfflineNotConfigured     = New(CodeOfflineNotConfigured, http.StatusBadRequest, "离线下载尚未配置可用下载器，请联系管理员")
+	ErrOfflineDownloaderError   = New(CodeOfflineDownloaderError, http.StatusBadGateway, "下载器请求失败")
+	ErrOfflineSourceUnsupported = New(CodeOfflineSourceUnsupported, http.StatusBadRequest, "当前下载器不支持该下载来源类型")
+	ErrOfflineSourceInvalid     = New(CodeOfflineSourceInvalid, http.StatusBadRequest, "下载来源格式不正确")
 
 	ErrChatDisabled      = New(CodeChatDisabled, http.StatusForbidden, "聊天功能未开启")
 	ErrChatNotFound      = New(CodeChatNotFound, http.StatusNotFound, "会话或消息不存在")

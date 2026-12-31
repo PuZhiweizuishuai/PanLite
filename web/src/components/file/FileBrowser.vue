@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { onClickOutside } from '@vueuse/core'
 import {
   copyFiles,
   createFolder,
@@ -25,6 +26,7 @@ import FileGrid from '@/components/file/FileGrid.vue'
 import FileTable from '@/components/file/FileTable.vue'
 import Icon from '@/components/common/Icon.vue'
 import MoveCopyDialog from '@/components/file/MoveCopyDialog.vue'
+import OfflineDownloadDialog from '@/components/file/OfflineDownloadDialog.vue'
 import AppPagination from '@/components/common/AppPagination.vue'
 import PreviewModal from '@/components/preview/PreviewModal.vue'
 import ShareDialog from '@/components/share/ShareDialog.vue'
@@ -118,6 +120,7 @@ const confirmState = ref({
   action: null,
 })
 const inputDialog = ref({ open: false, mode: 'folder', target: null, value: '', loading: false })
+const offlineDialogOpen = ref(false)
 const dialogInput = ref(null)
 watch(
   () => inputDialog.value.open,
@@ -177,6 +180,27 @@ const dragExternal = ref(false)
 let dragDepth = 0
 const fileInput = ref(null)
 const folderInput = ref(null)
+
+// 上传下拉菜单：一个「上传」按钮，展开后选择上传文件 / 上传文件夹
+const uploadMenuOpen = ref(false)
+const uploadMenuRef = ref(null)
+onClickOutside(uploadMenuRef, () => {
+  uploadMenuOpen.value = false
+})
+
+function toggleUploadMenu() {
+  uploadMenuOpen.value = !uploadMenuOpen.value
+}
+
+function pickUploadFiles() {
+  uploadMenuOpen.value = false
+  fileInput.value?.click()
+}
+
+function pickUploadFolder() {
+  uploadMenuOpen.value = false
+  folderInput.value?.click()
+}
 
 // 剪贴板（组件内复制 / 剪切后 Ctrl+V 粘贴到当前目录）
 const clipboard = ref({ op: '', ids: [] })
@@ -755,6 +779,11 @@ function onKeydown(e) {
   }
   if (isEditableTarget(e.target)) return
 
+  if (e.key === 'Escape' && uploadMenuOpen.value) {
+    uploadMenuOpen.value = false
+    return
+  }
+
   const mod = e.ctrlKey || e.metaKey
   if (mod && e.key.toLowerCase() === 'a') {
     e.preventDefault()
@@ -878,18 +907,10 @@ function onAreaDrop(e) {
   }
 }
 
-function triggerUpload() {
-  fileInput.value?.click()
-}
-
 function onFileInputChange(e) {
   const files = e.target.files
   if (files?.length) upload.enqueueFiles(files, props.parentId)
   e.target.value = ''
-}
-
-function triggerFolderUpload() {
-  folderInput.value?.click()
 }
 
 function onFolderInputChange(e) {
@@ -1072,22 +1093,55 @@ onBeforeUnmount(() => {
             上锁
           </button>
           <template v-if="isDirMode && writable">
+            <div
+              ref="uploadMenuRef"
+              class="dropdown dropdown-end"
+              :class="{ 'dropdown-open': uploadMenuOpen }"
+            >
+              <button
+                class="btn btn-primary btn-sm gap-1"
+                type="button"
+                aria-haspopup="menu"
+                :aria-expanded="uploadMenuOpen"
+                title="上传文件 / 上传文件夹"
+                @click="toggleUploadMenu"
+              >
+                <Icon name="upload" :size="16" />
+                上传
+                <Icon name="chevron-down" :size="13" class="opacity-70" />
+              </button>
+              <ul
+                class="dropdown-content menu z-30 mt-1 w-44 max-w-[calc(100vw-1rem)] origin-top-right rounded-box border border-base-300 bg-base-100 p-1.5 text-base-content shadow-lg"
+                role="menu"
+                aria-label="上传方式"
+              >
+                <li>
+                  <button type="button" role="menuitem" @click="pickUploadFiles">
+                    <Icon name="upload" :size="15" />
+                    上传文件
+                  </button>
+                </li>
+                <li>
+                  <button type="button" role="menuitem" @click="pickUploadFolder">
+                    <Icon name="folder-up" :size="15" />
+                    上传文件夹
+                  </button>
+                </li>
+              </ul>
+            </div>
             <button class="btn btn-ghost btn-sm gap-1" type="button" @click="openNewFolder">
               <Icon name="folder-plus" :size="16" />
               <span class="hidden sm:inline">新建文件夹</span>
             </button>
-            <button class="btn btn-primary btn-sm gap-1" type="button" @click="triggerUpload">
-              <Icon name="upload" :size="16" />
-              上传文件
-            </button>
             <button
+              v-if="user.offlineEnabled && user.hasPermission('offline:use')"
               class="btn btn-primary btn-outline btn-sm gap-1"
               type="button"
-              @click="triggerFolderUpload"
+              title="离线下载（磁力链接 / HTTP 链接 / 种子文件）"
+              @click="offlineDialogOpen = true"
             >
-              <Icon name="folder-up" :size="16" />
-              <span class="hidden sm:inline">上传文件夹</span>
-              <span class="sm:hidden">文件夹</span>
+              <Icon name="cloud-download" :size="16" />
+              <span class="hidden sm:inline">离线下载</span>
             </button>
             <input
               ref="fileInput"
@@ -1374,6 +1428,12 @@ onBeforeUnmount(() => {
       :disabled-id="moveDialog.disabledId"
       @confirm="confirmMoveCopy"
       @cancel="moveDialog.open = false"
+    />
+
+    <OfflineDownloadDialog
+      :open="offlineDialogOpen"
+      :parent-id="props.parentId || 0"
+      @close="offlineDialogOpen = false"
     />
 
     <ShareDialog

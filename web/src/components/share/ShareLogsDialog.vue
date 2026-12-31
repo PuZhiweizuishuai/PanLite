@@ -28,6 +28,7 @@ const actionLabels = {
   preview: '在线预览',
   content: '读取内容',
   zip: '打包下载',
+  direct: '直链访问',
 }
 
 function actionLabel(a) {

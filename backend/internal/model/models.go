@@ -228,6 +228,8 @@ const (
 	SettingStorageAllocation = "storage.allocation_strategy"
 	// SettingChatEnabled 即时聊天功能总开关（仅超级管理员可在管理后台修改，热生效）。
 	SettingChatEnabled = "chat.enabled"
+	// SettingShareDirectEnabled 直链分享功能总开关（默认关闭，由管理员在管理后台开启，热生效）。
+	SettingShareDirectEnabled = "share.direct_enabled"
 )
 
 // 系统级存储池分配策略取值。

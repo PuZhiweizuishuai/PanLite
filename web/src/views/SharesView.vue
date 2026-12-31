@@ -9,7 +9,7 @@ import { useShareStore } from '@/stores/shares'
 import { useUserStore } from '@/stores/user'
 
 /**
- * 我分享的（/shares，docs/05 §2、§4）：公开链接与站内共享的统一管理页。
+ * 我分享的（/shares，docs/05 §2、§4）：公开链接、站内共享与直链分享的统一管理页。
  */
 const user = useUserStore()
 const shareStore = useShareStore()
@@ -23,6 +23,7 @@ const kindTabs = [
   { value: '', label: '全部' },
   { value: 'public', label: '公开链接' },
   { value: 'internal', label: '站内共享' },
+  ...(user.hasPermission('share:direct') ? [{ value: 'direct', label: '直链分享' }] : []),
 ]
 
 function changeKind(value) {
@@ -76,7 +77,7 @@ watch(
           我分享的
         </h1>
         <p class="mt-0.5 text-sm text-base-content/55">
-          管理你创建的公开链接与站内共享：复制链接、修改密码与有效期、查看访问日志或取消分享
+          管理你创建的公开链接、站内共享与直链分享：复制链接、修改密码与有效期、查看访问日志或取消分享
         </p>
       </div>
       <button

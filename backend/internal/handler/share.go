@@ -252,6 +252,20 @@ func (h *ShareHandler) PublicPreview(c *gin.Context) {
 	serveDownloadInfo(c, info, true, kind, "private, no-store")
 }
 
+// PublicDirect GET|HEAD /public/direct/:token
+// 直链分享（对象存储风格）：免登录直接返回文件原始内容，无落地页。
+// 图片 / 音视频 / PDF 等安全类型内联返回（支持 Range 断点 / 拖动播放），其余类型强制按附件下载；?download=1 强制下载。
+func (h *ShareHandler) PublicDirect(c *gin.Context) {
+	info, err := h.shares.PreparePublicDirect(c.Request.Context(), c.Param("token"), requestMeta(c))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	forceDownload := c.Query("download") == "1" || strings.EqualFold(c.Query("download"), "true")
+	kind := service.PreviewKindFor(info.File.Name, info.File.MimeType)
+	serveDirectInfo(c, info, !forceDownload && service.IsRawInlineKind(kind), kind)
+}
+
 // PublicContent GET /public/shares/:token/content/:file_id
 func (h *ShareHandler) PublicContent(c *gin.Context) {
 	fileID, ok := parseIDParam(c, "file_id")
@@ -431,5 +445,53 @@ func serveDownloadInfo(c *gin.Context, info *service.DownloadInfo, inline bool, 
 		c.Header("Content-Length", strconv.FormatInt(f.Size, 10))
 	}
 	c.Status(http.StatusOK)
+	_, _ = io.Copy(c.Writer, rc)
+}
+
+// serveDirectInfo 写出直链分享内容：inline=true 仅用于图片 / 音视频 / PDF 等安全类型，
+// 允许 Range 与跨站嵌入；其余类型强制附件 + CSP sandbox，避免 HTML / SVG 等同源执行。
+func serveDirectInfo(c *gin.Context, info *service.DownloadInfo, inline bool, kind string) {
+	ctx := c.Request.Context()
+	rc, err := info.Driver.Get(ctx, info.File.ObjectKey)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			response.Fail(c, errors2.ErrFileNotFound)
+			return
+		}
+		response.Fail(c, errors2.Wrap(errors2.CodeDriverUnavailable, http.StatusServiceUnavailable, "读取文件对象失败", err))
+		return
+	}
+	defer func() { _ = rc.Close() }()
+	f := info.File
+	if inline {
+		c.Header("Content-Type", previewContentType(f.MimeType, f.Name, kind))
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("Cache-Control", "private, max-age=300")
+		c.Header("Content-Disposition", contentDispositionInline(f.Name))
+		c.Header("Referrer-Policy", "no-referrer")
+		// 直链用于对象存储风格的外部引用（如 <img>/<video>/<iframe> 嵌入），移除全局 X-Frame-Options: DENY
+		c.Writer.Header().Del("X-Frame-Options")
+	} else {
+		contentType := strings.TrimSpace(f.MimeType)
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
+		c.Header("Content-Type", contentType)
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
+		c.Header("Cache-Control", "private, no-store")
+		c.Header("Content-Disposition", contentDispositionAttachment(f.Name))
+	}
+	if rs, ok := rc.(io.ReadSeeker); ok {
+		http.ServeContent(c.Writer, c.Request, "", f.UpdatedAt, rs)
+		return
+	}
+	if f.Size >= 0 {
+		c.Header("Content-Length", strconv.FormatInt(f.Size, 10))
+	}
+	c.Status(http.StatusOK)
+	if c.Request.Method == http.MethodHead {
+		return
+	}
 	_, _ = io.Copy(c.Writer, rc)
 }

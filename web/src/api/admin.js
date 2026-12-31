@@ -28,6 +28,11 @@ export function sendTestMail(to) {
   return http.post('/admin/settings/mail/test', { to })
 }
 
+/** 测试已保存的离线下载器（aria2 / qBittorrent）连接，返回下载器类型与版本。 */
+export function testOfflineDownloader() {
+  return http.post('/admin/settings/offline/test')
+}
+
 // ---------- 邀请码管理（独立表，UUID 生成、一码一用） ----------
 export function listInviteCodes(params = {}) {
   return http.get('/admin/invite-codes', { params })

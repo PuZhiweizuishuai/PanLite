@@ -23,6 +23,13 @@ const props = defineProps({
   policyId: { type: [Number, String], default: null },
   /** 是否允许在线编辑文本 / 代码 / Markdown 文件（只读场景如回收站传 false）。 */
   allowEdit: { type: Boolean, default: true },
+  /** 是否显示下载按钮（分享禁止下载等场景传 false）。 */
+  allowDownload: { type: Boolean, default: true },
+  /**
+   * 外部预览数据源（分享落地页等场景），透传给 PreviewRouter 替代 /files 接口；
+   * 传入后图片列表不再请求登录态缩略图接口（无缩略图时显示图片图标占位）。
+   */
+  source: { type: Object, default: null },
 })
 
 const emit = defineEmits(['close', 'navigate', 'download', 'saved', 'extracted'])
@@ -163,6 +170,11 @@ async function loadGalleryThumbs() {
   if (thumbLoading.value) return
   const list = imageSiblings.value.filter((item) => item && item.kind === 'file')
   if (list.length < 2) return
+  // 外部数据源（分享落地页）无登录态缩略图接口：列表项直接显示图片图标占位
+  if (props.source) {
+    thumbLoaded.value = true
+    return
+  }
   const thumbIds = list
     .filter((item) => item.has_thumbnail && !thumbUrls.value[item.id])
     .map((item) => item.id)
@@ -339,6 +351,7 @@ onBeforeUnmount(() => {
             </div>
             <div class="pointer-events-auto flex shrink-0 items-center gap-1.5">
               <button
+                v-if="allowDownload"
                 class="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-white/10 bg-white/10 px-3 text-xs font-medium text-white/90 backdrop-blur-md transition hover:bg-white/20 active:scale-95 sm:px-3.5"
                 type="button"
                 aria-label="下载"
@@ -364,6 +377,7 @@ onBeforeUnmount(() => {
             <PreviewRouter
               :file="file"
               :policy-id="policyId"
+              :source="source"
               immersive
               :nav="imageSiblings.length > 1"
               :gallery="galleryItems"
@@ -448,6 +462,7 @@ onBeforeUnmount(() => {
                 <span class="hidden sm:inline">编辑</span>
               </button>
               <button
+                v-if="allowDownload"
                 class="btn btn-ghost btn-sm cursor-pointer gap-1"
                 type="button"
                 title="下载"
@@ -472,6 +487,7 @@ onBeforeUnmount(() => {
                 ref="routerRef"
                 :file="file"
                 :policy-id="policyId"
+                :source="source"
                 :editing="editing"
                 :allow-extract="allowEdit && !isMount"
                 @download="emit('download', $event)"

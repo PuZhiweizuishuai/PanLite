@@ -122,9 +122,58 @@ describe('useTransfersStore 传输列表', () => {
     expect(store.activeTab).toBe('upload')
     await store.refresh()
 
+    store.openPanel('offline')
+    expect(store.activeTab).toBe('offline')
     store.reset()
     expect(store.panelOpen).toBe(false)
     expect(store.items).toHaveLength(0)
     expect(store.activeCount).toBe(0)
+  })
+
+  it('离线下载任务按类型拆分、纳入进行中数量，完成后联动 lastCompletedAt', async () => {
+    const store = useTransfersStore()
+    transfersApi.listTransfers.mockResolvedValue({
+      items: [
+        task({
+          id: 21,
+          type: 'offline',
+          source_type: 'magnet',
+          downloader: 'aria2',
+          progress: 45,
+          name: 'ubuntu.iso',
+        }),
+      ],
+      import_active: 0,
+      export_active: 0,
+      offline_active: 1,
+    })
+    await store.refresh()
+    expect(store.offlineItems.map((it) => it.id)).toEqual([21])
+    expect(store.importItems).toHaveLength(0)
+    expect(store.exportItems).toHaveLength(0)
+    expect(store.offlineActive).toBe(1)
+    expect(store.activeCount).toBe(1)
+    expect(store.lastCompletedAt).toBe(0)
+
+    transfersApi.listTransfers.mockResolvedValue({
+      items: [
+        task({
+          id: 21,
+          type: 'offline',
+          source_type: 'magnet',
+          downloader: 'aria2',
+          progress: 100,
+          name: 'ubuntu.iso',
+          status: 'done',
+        }),
+      ],
+      import_active: 0,
+      export_active: 0,
+      offline_active: 0,
+    })
+    await store.refresh()
+    expect(store.offlineActive).toBe(0)
+    expect(store.activeCount).toBe(0)
+    expect(store.lastCompletedAt).toBeGreaterThan(0)
   })
 })

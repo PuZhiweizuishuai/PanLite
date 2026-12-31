@@ -46,9 +46,11 @@ type Services struct {
 	Storages *StorageService
 	// Transfers 跨服务器传输任务（挂载导入 / 导出后台化 + 传输列表）
 	Transfers *TransferService
-	Tasks     *task.Pool
-	History   *HistoryService
-	Chat      *ChatService
+	// Offline 离线下载（aria2 / qBittorrent，任务记录复用传输列表）
+	Offline *OfflineService
+	Tasks   *task.Pool
+	History *HistoryService
+	Chat    *ChatService
 }
 
 // New 组装依赖并执行幂等初始化（Bootstrap）。
@@ -122,9 +124,13 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger) (*Services, error
 	storageSvc.SetUploadService(uploadSvc)
 	// 跨服务器传输任务：导入 / 导出后台异步执行，前端「传输列表」轮询进度
 	transferSvc := NewTransferService(store, storageSvc, logger)
+	// 离线下载：提交 aria2 / qBittorrent，完成后导入用户文件，进度复用传输列表
+	offlineSvc := NewOfflineService(store, settingsSvc, fileSvc, uploadSvc, rbac, logger)
+	transferSvc.SetOfflineService(offlineSvc)
 	// 分享与便签
 	shareSvc := NewShareService(cfg, store, fileSvc, settingsSvc, logger)
 	shareSvc.SetResourceSigner(signer)
+	shareSvc.SetRBAC(rbac)
 	noteSvc := NewNoteService(store, fileSvc, logger, cfg.Upload.TempDir)
 	noteSvc.SetResourceSigner(signer)
 	// 即时聊天（M8 文本 + 文件消息；WebSocket hub 随服务生命周期管理）
@@ -161,6 +167,7 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger) (*Services, error
 		Privacy:     privacySvc,
 		Storages:    storageSvc,
 		Transfers:   transferSvc,
+		Offline:     offlineSvc,
 		Tasks:       pool,
 		History:     historySvc,
 		Chat:        chatSvc,

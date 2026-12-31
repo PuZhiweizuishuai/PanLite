@@ -52,6 +52,7 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger, webFS fs.FS) (*Se
 	privacyHandler := handler.NewPrivacyHandler(svcs.Privacy)
 	storageHandler := handler.NewStorageHandler(svcs.Storages)
 	transferHandler := handler.NewTransferHandler(svcs.Transfers)
+	offlineHandler := handler.NewOfflineHandler(svcs.Offline)
 	inviteCodeHandler := handler.NewInviteCodeHandler(svcs.InviteCodes)
 	webdavHandler := handler.NewWebDAVHandler(svcs.WebDAV)
 
@@ -148,6 +149,7 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger, webFS fs.FS) (*Se
 			admin.PUT("/settings", RequirePermission(svcs.RBAC, "setting", "manage"), adminHandler.UpdateSettings)
 			admin.POST("/settings/thumbnails/refresh", RequirePermission(svcs.RBAC, "setting", "manage"), adminHandler.RefreshThumbnails)
 			admin.POST("/settings/mail/test", RequirePermission(svcs.RBAC, "setting", "manage"), adminHandler.SendTestMail)
+			admin.POST("/settings/offline/test", RequirePermission(svcs.RBAC, "setting", "manage"), offlineHandler.TestDownloader)
 			admin.GET("/audit-logs", RequirePermission(svcs.RBAC, "audit", "view"), adminHandler.ListAuditLogs)
 			admin.GET("/audit-logs/export", RequirePermission(svcs.RBAC, "audit", "view"), adminHandler.ExportAuditLogs)
 			admin.GET("/login-logs", RequirePermission(svcs.RBAC, "audit", "view"), adminHandler.ListLoginLogs)
@@ -208,7 +210,14 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger, webFS fs.FS) (*Se
 			storages.POST("/:id/export", RequirePermission(svcs.RBAC, "file", "write"), transferHandler.EnqueueExport)
 		}
 
-		// 传输列表（docs/04 §3.14）：挂载导入 / 导出后台任务的进度查询与取消 / 重试 / 移除 / 清理
+		// 离线下载（docs/04 §3.15）：创建任务需独立 offline:use 权限；进度与操作复用 /transfers
+		offlineGroup := v1.Group("/offline", requireAuth)
+		{
+			offlineGroup.GET("/availability", offlineHandler.Availability)
+			offlineGroup.POST("/tasks", RequirePermission(svcs.RBAC, "offline", "use"), offlineHandler.Create)
+		}
+
+		// 传输列表（docs/04 §3.14）：挂载导入 / 导出 / 离线下载任务的进度查询与取消 / 重试 / 移除 / 清理
 		transfers := v1.Group("/transfers", requireAuth)
 		{
 			transfers.GET("", RequirePermission(svcs.RBAC, "file", "read"), transferHandler.List)
@@ -319,6 +328,14 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger, webFS fs.FS) (*Se
 			publicShares.GET("/:token/preview/:file_id", shareHandler.PublicPreview)
 			publicShares.GET("/:token/content/:file_id", shareHandler.PublicContent)
 			publicShares.POST("/:token/zip", shareHandler.PublicZip)
+		}
+
+		// 直链分享（对象存储风格，免登录 + 独立 IP 限流；需管理员在后台开启 share.direct_enabled，仅单文件）
+		directRateLimit := IPRateLimitWithBurst(cfg.Server.RateLimit.Enabled, 50, 100)
+		publicDirect := v1.Group("/public/direct", directRateLimit)
+		{
+			publicDirect.GET("/:token", shareHandler.PublicDirect)
+			publicDirect.HEAD("/:token", shareHandler.PublicDirect)
 		}
 
 		// 便签（docs/04 §3.8）

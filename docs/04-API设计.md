@@ -20,10 +20,11 @@
 | 2000x | 用户/配额 | 20001 用户不存在，20002 用户名占用，20003 配额不足，20004 旧密码错误，20005 邮箱占用，20006 角色不存在，20007 内置角色不可删除，20008 角色仍被用户使用，20009 角色标识已存在 |
 | 3000x | 文件 | 30001 不存在，30002 无权限，30003 同名冲突，30004 目标非法（移入自身子树），30005 类型不支持 |
 | 4000x | 上传 | 40001 会话过期，40002 分片校验失败，40003 超单文件上限，40004 秒传未命中，40005 合并失败 |
-| 5000x | 分享 | 50001 不存在/已取消，50002 已过期，50003 密码错误，50004 超下载次数，50005 无下载权限 |
+| 5000x | 分享 | 50001 不存在/已取消，50002 已过期，50003 密码错误，50004 超下载次数，50005 无下载权限，50006 直链分享未开启 |
 | 6000x | 便签 | 60001 不存在，60002 内容过大 |
 | 7000x | 隐私 | 70001 未解锁，70002 密码错误，70003 已锁定（冷却），70004 解锁令牌过期 |
-| 8000x | 存储 | 80001 策略不存在，80002 驱动不可用，80003 连通性失败，80004 策略停用 |
+| 8000x | 存储 | 80001 策略不存在，80002 驱动不可用，80003 连通性失败，80004 策略停用，80005 存储空间不足 |
+| 8100x | 离线下载 | 81001 离线下载功能未开启，81002 未配置可用的下载器，81003 下载器请求失败，81004 当前下载器不支持该来源类型，81005 来源格式非法 |
 | 9100x | 即时聊天 | 91001 聊天功能未开启，91002 会话或消息不存在，91003 非会话成员，91004 连接凭据无效/过期/已使用，91005 消息内容过长，91006 发送过于频繁，91007 目标用户或成员不合法 |
 | 9000x | 系统 | 90001 参数校验失败，90002 限流，90003 内部错误 |
 
@@ -164,7 +165,7 @@ HTTP 配合：400 参数 / 401 认证 / 403 权限 / 404 不存在 / 409 冲突 
 > - `DELETE /uploads/:sid`：取消并清理临时分片，返回 `{ canceled: true }`。
 > - 会话过期（默认 24h）由 `clean_uploads` 后台任务清理。
 
-### 3.7 分享 `/shares` 与公开 `/public/shares`
+### 3.7 分享 `/shares` 与公开 `/public/shares`、直链 `/public/direct`
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | POST | /shares | share:create | 创建分享 |
@@ -186,6 +187,10 @@ HTTP 配合：400 参数 / 401 认证 / 403 权限 / 404 不存在 / 409 冲突 
 | GET | /public/shares/:token/preview/:file_id | share_token* | 预览（需 `allow_preview`，不占用次数） |
 | GET | /public/shares/:token/content/:file_id | share_token* | 文本 / Markdown 内容（需 `allow_preview`） |
 | POST | /public/shares/:token/zip | share_token* | 批量打包（`{ids}`，空则根节点；占用次数并记日志） |
+| GET | /public/direct/:token | 公开 | 直链分享：直接返回文件原始内容（安全类型内联，其余强制附件；`?download=1` 强制下载；支持 `Range`） |
+| HEAD | /public/direct/:token | 公开 | 直链分享：仅返回响应头（`Content-Length` / `Content-Type` / `Accept-Ranges`） |
+
+> **直链分享实现（2026-12-31，对象存储风格）**：`POST /shares` 新增 `kind:"direct"`（仅单文件，直链另需独立权限 `share:direct` 且管理后台开启 `share.direct_enabled`，否则分别返回 `30002` / `50006`；不支持密码 / 非 0 `max_downloads` / `targets`，传任意一项返回 `90001`；`max_downloads=0`、`allow_preview/allow_download=true`、无密码）。直链地址 `GET|HEAD /api/v1/public/direct/:token` 免登录、挂独立 IP 限流（50 次/秒、突发 100）：图片 / 音视频 / PDF 等安全类型（`IsRawInlineKind`）以原始类型 `inline` 返回，`Cache-Control: private, max-age=300`、`nosniff`、`Referrer-Policy: no-referrer` 并移除全局 `X-Frame-Options` 以支持外部嵌入；其余类型及 `?download=1` 强制 `attachment` + `Content-Security-Policy: default-src 'none'; sandbox` + `Cache-Control: private, no-store`。每次成功响应记 `direct` 访问日志并累加 `download_count`；管理员关闭 `share.direct_enabled` 后新建与已有直链访问均立即返回 `50006`（403），重新开启恢复；取消 / 过期 / 文件删除 / 隐私空间按 `50001` / `50002` 处理。`PUT /shares/:id` 对直链仅允许调整有效期（传非空密码 / 非 0 下载次数 / 目标返回 `90001`）。`Profile` 新增 `share_direct_enabled` 字段供前端控制直链选项显示。详见 [14-直链分享设计与使用](./14-直链分享设计与使用.md)。
 
 > **M4 实现（2026-12-29）**：`*` 表示公开分享未设密码时无需 `X-Share-Token`，设密码时须携带（缺失 / 无效返回 50003 / 403）。`POST /shares` 请求体：`{file_id, kind:"public"|"internal", password?, expire_days?, expires_at?, max_downloads?, allow_preview?, allow_download?, targets?:[{target_type:"user"|"role", target_id, permission:"view"|"edit"}]}`；有效期规则：显式 `expires_at` 优先，否则按 `expire_days`（缺省取配置 `share.default_expire_days`，当前 7；`0` 表示永久；上限 3650 天），`expires_at` 支持 RFC3339 / `YYYY-MM-DD HH:mm:ss` / `YYYY-MM-DD`（按当天 23:59:59）。`PUT /shares/:id` 为部分更新，`password` 传空串表示移除密码（修改 / 移除密码后已签发的 `X-Share-Token` 立即失效）；`expire_days=0` 置为永久。内部分享目标禁止为自己，且至少一个用户或角色。`ShareDTO` 字段：`id, token, kind, status, file_id, file_name, file_kind, file_size, owner_id, owner_name, has_password, expires_at, expired, max_downloads, download_count, view_count, allow_preview, allow_download, targets[{target_type, target_id, name, display_name, permission}], permission?(共享给我时), created_at, updated_at`。`PublicShareMeta`：`token, kind, file_name, file_kind, file_size, owner_name, need_password, allow_preview, allow_download, max_downloads, download_count, view_count, expires_at, created_at`（`GET /public/shares/:token` 访问时 `view_count+1` 并记 `view` 日志）。浏览返回 `ShareBrowseResult{share, parent_id, breadcrumbs[{id,name}], items[FileDTO], total, page, page_size, total_pages}`（单文件分享返回 1 项）。错误映射：`50001` 404（不存在 / 已取消 / 非目标）、`50002` 410（已过期）、`50003` 403（需密码 / 密码错误）、`50004` 403（超出下载次数）、`50005` 403（禁止下载 / 预览）。公开分组挂 IP 限流（默认 20 次 / 秒）。内部 `edit` 权限当前仅存储与展示，尚未开放协同写接口；`view` / `edit` 当前均只读访问。
 
@@ -298,7 +303,7 @@ HTTP 配合：400 参数 / 401 认证 / 403 权限 / 404 不存在 / 409 冲突 
 
 > **M1 已实现**：`/admin/users` 全部端点（列表支持 `page/page_size/keyword/status`）、`/admin/roles` 全部端点与 `GET /admin/permissions`（返回 14 项权限目录 `{ resource, action, name, group }`）。创建用户密码留空时返回 `initial_password`（仅本次可见）且 `must_change_password=true`；禁用用户或重置密码会吊销其全部会话；越权返回 HTTP 403 + `code 30002`。`/admin/storages` 已在 M5 实现（见 §3.9.1）。
 
-> **M6 已实现（2026-12-29）**：`GET /admin/dashboard`（用户 / 文件 / 回收站 / 分享 / 任务统计 + 存储策略用量分布 + 最近登录 5 条 + 最近审计 10 条）、`GET|PUT /admin/settings`（可写键：`site.name` / `site.logo` / `site.vditor_cdn` / `auth.register_mode` / `auth.password_min_length` / `quota.default_bytes` / `trash.retention_days` / `share.default_expire_days` / `share.max_downloads`；数据库优先、`config.yml` 回退热生效）、`GET /admin/audit-logs`（`action` / `user_id` / 时间范围 / 分页）、`GET /admin/audit-logs/export`（CSV 带 BOM，响应为 `text/csv` 而非 JSON 信封）、`GET /admin/login-logs`、`GET /admin/tasks`（query `type` / `status`）。
+> **M6 已实现（2026-12-29）**：`GET /admin/dashboard`（用户 / 文件 / 回收站 / 分享 / 任务统计 + 存储策略用量分布 + 最近登录 5 条 + 最近审计 10 条）、`GET|PUT /admin/settings`（可写键：`site.name` / `site.logo` / `site.vditor_cdn` / `auth.register_mode` / `auth.password_min_length` / `quota.default_bytes` / `trash.retention_days` / `share.default_expire_days` / `share.max_downloads` / `share.direct_enabled`（直链分享总开关，默认关闭，2026-12-31 新增）；数据库优先、`config.yml` 回退热生效）、`GET /admin/audit-logs`（`action` / `user_id` / 时间范围 / 分页）、`GET /admin/audit-logs/export`（CSV 带 BOM，响应为 `text/csv` 而非 JSON 信封）、`GET /admin/login-logs`、`GET /admin/tasks`（query `type` / `status`）。
 
 > **邀请码管理（2026-12-30）**：`GET /admin/invite-codes?status=unused|used&page=&page_size=` 返回 `{items:[{id,code,status,created_by,created_by_username,used_by,used_by_username,used_at,used_ip,used_ip_location,note,created_at,updated_at}],total,page,page_size}`；审计日志导出 CSV 在 `IP` 后增加 `IP位置` 列。`POST /admin/invite-codes {count, note}` 按 UUID 生成（count 默认 1、上限 20）；`DELETE /admin/invite-codes/:id` 仅删除未使用邀请码（已使用返回 400/90001）。注册时邀请码校验失败或已被使用返回 `10007`；使用人与使用时间写入 `invite_codes` 表。
 
@@ -381,14 +386,14 @@ GET /healthz（DB ping）；GET /api/v1/system/info（站点名/Logo/版本/注�
 |---|---|---|---|
 | POST | /storages/:id/import | file:write | 入队导入任务（远端 → 全部文件），立即返回 `TransferDTO`（`status=pending`）；路径 / 目标目录校验错误同步返回（见 §3.9.1） |
 | POST | /storages/:id/export | file:write | 入队导出任务（全部文件 → 远端），立即返回 `TransferDTO`；同名冲突 / 目录不存在等校验错误同步返回 |
-| GET | /transfers?type=&limit= | file:read | 当前用户传输任务列表（id 倒序，`limit` 默认 100、上限 200；`type` 可选 `import`/`export`）→ `{items:[TransferDTO], import_active, export_active}`（后两者为各类型 pending+running 数量，供顶栏角标 / 分栏角标） |
+| GET | /transfers?type=&limit= | file:read | 当前用户传输任务列表（id 倒序，`limit` 默认 100、上限 200；`type` 可选 `import`/`export`/`offline`）→ `{items:[TransferDTO], import_active, export_active, offline_active}`（各类型 pending+running 数量，供顶栏角标 / 分栏角标） |
 | GET | /transfers/:id | file:read | 单个任务（含实时进度与完成 `result`）；仅本人可见，跨用户 404 |
-| POST | /transfers/:id/cancel | file:write | 取消：排队中直接置 `canceled`；运行中通知 worker 中断（下一个数据块生效）；已结束返回 400 |
-| POST | /transfers/:id/retry | file:write | 重试失败 / 已取消任务：清空进度重新入队，返回重置后的 `TransferDTO`；其他状态返回 400 |
+| POST | /transfers/:id/cancel | file:write | 取消：排队中直接置 `canceled`；运行中通知 worker 中断（下一个数据块生效）；离线任务委托 OfflineService（调用下载器移除下载并清理）；已结束返回 400 |
+| POST | /transfers/:id/retry | file:write | 重试失败 / 已取消任务：清空进度重新入队，返回重置后的 `TransferDTO`；离线任务重新校验 `offline:use` 权限、开关与下载器配置；其他状态返回 400 |
 | DELETE | /transfers/:id | file:write | 移除已结束（done/failed/canceled）记录；运行中 / 排队中返回 400（需先取消） |
-| DELETE | /transfers?type= | file:write | 清理当前用户全部已结束记录（可按类型）→ `{deleted:n}` |
+| DELETE | /transfers?type= | file:write | 清理当前用户全部已结束记录（可按类型，含 `offline`）→ `{deleted:n}` |
 
-**TransferDTO 字段**：`id, type(import|export), policy_id, policy_name（入队快照）, name, remote_path（import=远端源路径；export=目标目录）, parent_id, file_id（export 源文件）, is_dir, conflict, size（单文件总字节，0=未知；文件夹导入为 0）, transferred_bytes, current_file（文件夹导入当前条目）, imported_count, skipped_count, failed_count, status(pending|running|done|failed|canceled), error, result（完成后为 MountTransferResult JSON）, created_at, updated_at, started_at, finished_at`。
+**TransferDTO 字段**：`id, type(import|export|offline), policy_id, policy_name（入队快照）, name, remote_path（import=远端源路径；export=目标目录）, parent_id, file_id（export 源文件）, is_dir, conflict, size（单文件总字节，0=未知；文件夹导入为 0）, transferred_bytes, current_file（文件夹导入 / 离线下载当前条目）, imported_count, skipped_count, failed_count, status(pending|running|done|failed|canceled), error, result（完成后为 MountTransferResult / OfflineResult JSON）, source_type(magnet|http|torrent，离线任务), source（原始链接），progress（离线下载 0-100），downloader(aria2|qbittorrent), created_at, updated_at, started_at, finished_at`。
 
 **执行语义**：
 - 入队时同步完成远端 `StatMount` 探测（名称 / 大小 / 是否文件夹）、目标目录归属与隐私门禁（import）、同名冲突与单文件上限（export）等校验，错误立即返回；传输过程中的失败（配额不足、远端读取中断等）记录在任务 `error`，不自动重试。
@@ -396,6 +401,26 @@ GET /healthz（DB ping）；GET /api/v1/system/info（站点名/Logo/版本/注�
 - 进度回调按 ≥800ms 节流落库（`transferred_bytes / current_file / imported_count / skipped_count / failed_count`）；单文件按字节百分比展示，文件夹按已导入文件数 + 当前条目展示。
 - 取消通过 context 中断流式读写（`progressReader` 每个数据块检查取消信号）；进程退出遗留的 `running` 任务在下次启动时重置为 `pending` 重新执行（导入冲突策略保证幂等安全）。
 - 已结束记录由 `purge_history` 周期任务按 30 天保留期清理（见 [03 §3.12](./03-数据库设计.md)）。
+
+### 3.15 离线下载 `/offline`（2026-12-31，参考 Cloudreve + aria2 / qBittorrent）
+
+管理员在管理后台开启并配置 aria2 或 qBittorrent 任意一个下载器后，拥有独立权限 `offline:use` 的用户可创建离线下载任务；服务端下载完成后自动导入用户「全部文件」，任务进度统一显示在传输列表（`/transfers`，`type=offline`）。框架与使用说明详见 [13-离线下载设计与使用](./13-离线下载设计与使用.md)。
+
+| 方法 | 路径 | 权限点 | 说明 |
+|---|---|---|---|
+| GET | /offline/availability | 登录即可 | 返回 `{enabled, configured, available, downloader, supports_http, supports_magnet, supports_torrent}`；`available = enabled && configured`；qBittorrent 支持磁力 / 种子、`supports_http=false` |
+| POST | /offline/tasks | offline:use | 创建离线下载任务。JSON：`{source_type:"magnet"|"http", source, parent_id?, conflict?}`；种子使用 `multipart/form-data`：字段 `source_type=torrent`、`torrent`（或 `file`）种子文件、`parent_id`、`conflict`（`rename`|`overwrite`|`skip`，默认 `rename`）；请求体上限约 4 MiB、种子 ≤2 MiB。返回 `TransferDTO`（`type=offline, status=pending`） |
+| POST | /admin/settings/offline/test | setting:manage | 使用**已保存**的离线下载配置测试连接 → `{downloader, version}`；未配置 / 连接失败返回 `81002` / `81003` |
+
+**错误码**：`81001` 离线下载功能未开启；`81002` 未配置可用下载器；`81003` 下载器请求失败；`81004` 当前下载器不支持来源类型（如 qBittorrent 收到 HTTP）；`81005` 来源格式非法（磁力需 `magnet:?` 且含非空 `xt`，HTTP 需 http/https 主机，种子需合法 bencode 且含 `info.name`）。普通用户默认无 `offline:use` 权限，接口返回 403 / `30002`；管理员需在角色权限矩阵中授权（内置 `admin` 角色自动拥有）。目标文件夹不存在 / 非本人返回 `30001`，隐私空间锁定返回 `70001`。
+
+**管理后台设置字段（`GET|PUT /admin/settings`）**：`offline_enabled`（默认 false）、`offline_downloader`（`aria2` 默认 | `qbittorrent`）、`offline_aria2_rpc_url`、`offline_aria2_secret`（只写，返回 `offline_aria2_secret_set`）、`offline_qbittorrent_url`、`offline_qbittorrent_username`、`offline_qbittorrent_password`（只写，返回 `offline_qbittorrent_password_set`）、`offline_download_dir`（可选临时下载目录）。密钥 / 密码 AES-GCM 加密落库；提交空串表示保留原值。开启时强制校验所选下载器配置完整（aria2 需 RPC 地址，qBittorrent 需 WebUI 地址）。
+
+**任务执行语义**：
+- 入队校验开关、配置、权限、来源格式、目标文件夹与隐私门禁后写 `transfer_tasks(type=offline, status=pending)`，后台 worker（2 秒轮询 + wake 通道）提交到下载器并记录 `external_id`（aria2 GID / qBittorrent hash）、`source`（种子内容 Base64 存 `torrent_data`，成功 / 失败后清空）。
+- 轮询下载进度刷新 `progress / transferred_bytes / size / current_file / name`；下载完成后 `current_file` 标记「正在导入到网盘...」，复用上传管线导入全部文件（`Uploads.SaveStream`，审计动作 `file.offline_import`）；单文件直接写入目标文件夹，多文件种子创建一个根文件夹并还原子目录结构；冲突策略与导入一致（rename / overwrite / skip）。完成后尽力清理本机临时下载文件并调用下载器 Cleanup；`result` 为 `OfflineResult`：`name,size,is_dir,file,imported_count,skipped_count,failed_count,errors,downloader`。
+- 成功后写审计 `offline.complete`；创建 / 取消 / 重试 / 失败分别写 `offline.create / cancel / retry / failed`；测试连接写 `setting.offline_test`。下载失败 / 下载器 GID 丢失置 `failed` 并记录 `error`，可从传输列表重试（重试重新校验权限、开关与配置）。
+- `ClaimNext` / `RecoverStale` 仅处理 `import / export` 任务；离线任务由 `OfflineService` 独占调度，进程重启时遗留的 running 且无 external_id 的任务自动复位重新提交。
 
 ## 4. 关键流程
 

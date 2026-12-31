@@ -67,6 +67,8 @@ func (s *UserService) Profile(ctx context.Context, userID uint64) (*Profile, err
 	profile := buildProfile(u, roles, perms)
 	if s.settings != nil {
 		profile.ChatEnabled = s.settings.ChatEnabled(ctx)
+		profile.ShareDirectEnabled = s.settings.ShareDirectEnabled(ctx)
+		profile.OfflineEnabled = s.settings.OfflineEnabled(ctx)
 	}
 	return profile, nil
 }

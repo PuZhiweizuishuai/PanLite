@@ -119,8 +119,11 @@ func runBootstrap(ctx context.Context, cfg *config.Config, store *repository.Sto
 		{SettingRegisterMode, "security", cfg.Auth.RegisterMode},
 		{SettingShareDefaultExpire, "share", cfg.Share.DefaultExpireDays},
 		{SettingShareMaxDownloads, "share", cfg.Share.MaxDownloads},
+		{SettingShareDirectEnabled, "share", false},
 		{model.SettingStorageAllocation, "storage", model.AllocationFillFirst},
 		{model.SettingChatEnabled, "chat", cfg.Chat.Enabled},
+		{SettingOfflineEnabled, SettingOfflineGroup, false},
+		{SettingOfflineDownloader, SettingOfflineGroup, "aria2"},
 	}
 	for _, item := range defaultSettings {
 		exists, err := store.Settings.Exists(ctx, item.key)

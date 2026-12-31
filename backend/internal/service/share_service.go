@@ -141,9 +141,10 @@ type ShareUnlockResult struct {
 type ShareService struct {
 	cfg      *config.Config
 	store    *repository.Store
-	settings *SettingService // 分享默认有效期 / 最大下载次数热生效
+	settings *SettingService // 分享默认有效期 / 最大下载次数 / 直链分享开关热生效
 	hasher   *auth.PasswordHasher
 	signer   *auth.ResourceSigner
+	rbac     *auth.RBAC // 直链分享独立权限 share:direct 校验
 	files    *FileService
 	logger   *slog.Logger
 }
@@ -168,15 +169,38 @@ func (s *ShareService) SetResourceSigner(signer *auth.ResourceSigner) {
 	s.signer = signer
 }
 
+// SetRBAC 注入 RBAC（用于直链分享独立权限 share:direct 校验）。
+func (s *ShareService) SetRBAC(rbac *auth.RBAC) {
+	s.rbac = rbac
+}
+
 func normalizeShareKind(raw string) (string, error) {
 	kind := strings.ToLower(strings.TrimSpace(raw))
 	if kind == "" {
 		return model.ShareKindPublic, nil
 	}
-	if kind != model.ShareKindPublic && kind != model.ShareKindInternal {
-		return "", validationError("kind 仅支持 public / internal")
+	if kind != model.ShareKindPublic && kind != model.ShareKindInternal && kind != model.ShareKindDirect {
+		return "", validationError("kind 仅支持 public / internal / direct")
 	}
 	return kind, nil
+}
+
+// requireDirectShareCapability 校验直链分享能力：需具备独立权限 share:direct 且管理后台已开启直链分享总开关。
+func (s *ShareService) requireDirectShareCapability(ctx context.Context, userID uint64) error {
+	if s.rbac == nil {
+		return errs.Wrap(errs.CodeInternal, http.StatusInternalServerError, "分享权限校验未初始化", fmt.Errorf("rbac not configured"))
+	}
+	ok, err := s.rbac.Enforce(userID, "share", "direct")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errs.WithMessage(errs.ErrNoPermission, "没有直链分享权限")
+	}
+	if s.settings == nil || !s.settings.ShareDirectEnabled(ctx) {
+		return errs.ErrShareDirectOff
+	}
+	return nil
 }
 
 func generateShareToken(nBytes int) (string, error) {
@@ -318,6 +342,25 @@ func (s *ShareService) CreateShare(ctx context.Context, userID uint64, meta Requ
 	} else if checker != nil && checker.InSubtree(ctx, f.ID) {
 		return nil, forbiddenError("隐私空间及其内容不可分享")
 	}
+	isDirect := kind == model.ShareKindDirect
+	if isDirect {
+		// 直链分享：独立权限 share:direct + 管理后台总开关，仅支持单文件，不支持密码 / 下载次数限制 / 共享目标。
+		if err := s.requireDirectShareCapability(ctx, userID); err != nil {
+			return nil, err
+		}
+		if f.Kind != model.FileKindFile {
+			return nil, validationError("直链分享仅支持单个文件，不支持文件夹")
+		}
+		if strings.TrimSpace(in.Password) != "" {
+			return nil, validationError("直链分享不支持访问密码")
+		}
+		if in.MaxDownloads != nil && *in.MaxDownloads != 0 {
+			return nil, validationError("直链分享不支持限制下载次数")
+		}
+		if len(in.Targets) > 0 {
+			return nil, validationError("直链分享不支持设置共享目标")
+		}
+	}
 	expiresAt, err := s.resolveCreateExpiry(ctx, in.ExpireDays, in.ExpiresAt)
 	if err != nil {
 		return nil, err
@@ -340,6 +383,12 @@ func (s *ShareService) CreateShare(ctx context.Context, userID uint64, meta Requ
 	passwordHash, err := s.hashSharePassword(in.Password)
 	if err != nil {
 		return nil, err
+	}
+	if isDirect {
+		maxDownloads = 0
+		allowPreview = true
+		allowDownload = true
+		passwordHash = nil
 	}
 	var targets []model.ShareTarget
 	if kind == model.ShareKindInternal {
@@ -487,7 +536,18 @@ func (s *ShareService) UpdateShare(ctx context.Context, userID, id uint64, meta 
 		return nil, errs.WithMessage(errs.ErrShareNotFound, "分享的文件已不可用")
 	}
 	fields := map[string]any{}
-	if in.Password != nil {
+	if share.Kind == model.ShareKindDirect {
+		if in.Password != nil && strings.TrimSpace(*in.Password) != "" {
+			return nil, validationError("直链分享不支持访问密码")
+		}
+		if in.MaxDownloads != nil && *in.MaxDownloads != 0 {
+			return nil, validationError("直链分享不支持限制下载次数")
+		}
+		if in.Targets != nil {
+			return nil, validationError("直链分享不支持设置共享目标")
+		}
+	}
+	if in.Password != nil && share.Kind != model.ShareKindDirect {
 		hash, err := s.hashSharePassword(*in.Password)
 		if err != nil {
 			return nil, err
@@ -1027,6 +1087,49 @@ func (s *ShareService) PreparePublicDownload(ctx context.Context, token, shareTo
 		return nil, err
 	}
 	return s.prepareNodeDownload(ctx, share, root, fileID, purpose, meta)
+}
+
+// PreparePublicDirect 校验直链分享（kind=direct）并返回文件与驱动信息。
+// 直链分享需管理后台开启 share.direct_enabled，且仅支持单个文件；每次成功响应记 direct 日志并累加下载计数。
+func (s *ShareService) PreparePublicDirect(ctx context.Context, token string, meta RequestMeta) (*DownloadInfo, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, errs.ErrShareNotFound
+	}
+	// 管理员关闭直链分享开关后，已创建的直链立即不可访问（重新开启后恢复，分享记录保留）。
+	if s.settings == nil || !s.settings.ShareDirectEnabled(ctx) {
+		return nil, errs.ErrShareDirectOff
+	}
+	share, err := s.store.Shares.FindByToken(ctx, token)
+	if err != nil {
+		if repository.IsNotFound(err) {
+			return nil, errs.ErrShareNotFound
+		}
+		return nil, err
+	}
+	if share.Kind != model.ShareKindDirect {
+		return nil, errs.ErrShareNotFound
+	}
+	root, err := s.checkShareUsable(ctx, share)
+	if err != nil {
+		return nil, err
+	}
+	if root.Kind != model.FileKindFile || root.ObjectKey == "" {
+		return nil, errs.WithMessage(errs.ErrUnsupportedType, "直链分享仅支持单个文件")
+	}
+	ok, incErr := s.store.Shares.TryIncrementDownload(ctx, share.ID)
+	if incErr != nil {
+		return nil, incErr
+	}
+	if !ok {
+		return nil, errs.ErrShareLimitReached
+	}
+	s.logAccess(ctx, share.ID, meta, model.ShareActionDirect)
+	driver, policy, err := s.files.driverForPolicy(ctx, s.store, root.PolicyID)
+	if err != nil {
+		return nil, err
+	}
+	return &DownloadInfo{File: root, Driver: driver, Policy: policy}, nil
 }
 
 // PublicContent 读取公开分享中文本 / 代码 / Markdown 文件内容（供落地页预览）。

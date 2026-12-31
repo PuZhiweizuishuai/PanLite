@@ -161,8 +161,8 @@ func TestOpenAndMigrateSQLite(t *testing.T) {
 	if err := sqlDB.QueryRow(`SELECT version, dirty FROM schema_migrations LIMIT 1`).Scan(&version, &dirty); err != nil {
 		t.Fatalf("query schema_migrations error = %v", err)
 	}
-	if version != 18 || dirty {
-		t.Fatalf("schema_migrations = (version=%d, dirty=%v), want (18, false)", version, dirty)
+	if version != 19 || dirty {
+		t.Fatalf("schema_migrations = (version=%d, dirty=%v), want (19, false)", version, dirty)
 	}
 
 	// 幂等：再次迁移应忽略 ErrNoChange

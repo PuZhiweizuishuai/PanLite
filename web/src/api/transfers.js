@@ -34,3 +34,26 @@ export function removeTransfer(id) {
 export function clearTransfers(type) {
   return http.delete('/transfers', { params: type ? { type } : {} })
 }
+
+// ---------- 离线下载（docs/04 §3.16） ----------
+
+/** 查询离线下载功能可用状态（是否开启、下载器是否已配置、支持的来源类型）。 */
+export function getOfflineAvailability() {
+  return http.get('/offline/availability')
+}
+
+/**
+ * 创建磁力链 / HTTP 离线下载任务（JSON）。
+ * payload: { source_type: 'magnet' | 'http', source, parent_id, conflict }
+ */
+export function createOfflineTask(payload) {
+  return http.post('/offline/tasks', payload)
+}
+
+/**
+ * 创建种子文件离线下载任务（multipart/form-data）。
+ * formData: source_type=torrent、torrent=<File>、parent_id、conflict
+ */
+export function uploadOfflineTorrent(formData) {
+  return http.post('/offline/tasks', formData, { timeout: 60000 })
+}

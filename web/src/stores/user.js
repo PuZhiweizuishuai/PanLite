@@ -26,9 +26,11 @@ export const useUserStore = defineStore('user', () => {
   const isAdmin = computed(() => hasPermission('user:manage') || hasPermission('role:manage'))
   // 即时聊天功能总开关（由超级管理员在管理后台控制，随个人资料下发）
   const chatEnabled = computed(() => Boolean(profile.value?.chat_enabled))
-  const isSuperAdmin = computed(() =>
-    roles.value.some((role) => role?.name === 'super_admin'),
-  )
+  // 直链分享功能总开关（管理员在管理后台开启后随个人资料下发；仍需具备 share:direct 独立权限）
+  const shareDirectEnabled = computed(() => Boolean(profile.value?.share_direct_enabled))
+  // 离线下载功能总开关（管理员在管理后台开启后随个人资料下发；仍需具备 offline:use 独立权限）
+  const offlineEnabled = computed(() => Boolean(profile.value?.offline_enabled))
+  const isSuperAdmin = computed(() => roles.value.some((role) => role?.name === 'super_admin'))
 
   function hasPermission(key) {
     return permissions.value.includes(key)
@@ -162,6 +164,8 @@ export const useUserStore = defineStore('user', () => {
     homePath,
     isAdmin,
     chatEnabled,
+    shareDirectEnabled,
+    offlineEnabled,
     isSuperAdmin,
     hasPermission,
     hasAnyPermission,

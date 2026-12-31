@@ -63,9 +63,12 @@ var PermissionCatalog = []Permission{
 	{Resource: "note", Action: "write", Name: "创建 / 编辑便签", Group: "文件与协作"},
 	{Resource: "share", Action: "create", Name: "创建分享", Group: "文件与协作"},
 	{Resource: "share", Action: "read", Name: "查看与管理分享", Group: "文件与协作"},
+	// share:direct 为直链分享（对象存储风格）的独立权限：普通用户默认没有，仅内置 admin / super_admin 自动拥有，或由管理员在角色权限矩阵中显式授予。
+	{Resource: "share", Action: "direct", Name: "创建直链分享", Group: "文件与协作"},
 	{Resource: "chat", Action: "read", Name: "查看聊天会话与消息", Group: "文件与协作"},
 	{Resource: "chat", Action: "create", Name: "发起会话 / 群聊", Group: "文件与协作"},
 	{Resource: "chat", Action: "write", Name: "发送消息 / 管理会话", Group: "文件与协作"},
+	{Resource: "offline", Action: "use", Name: "使用离线下载", Group: "文件与协作"},
 }
 
 // RoleDefinition 是内置角色定义与默认权限集。

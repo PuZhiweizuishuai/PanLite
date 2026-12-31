@@ -4,10 +4,12 @@ import "time"
 
 // 传输任务类型（transfer_tasks.type）：
 //   - import：挂载空间远端文件 / 文件夹 → 「全部文件」（服务端后台下载，前端「下载任务」）；
-//   - export：「全部文件」文件 → 挂载空间远端目录（服务端后台上传，前端「上传任务」）。
+//   - export：「全部文件」文件 → 挂载空间远端目录（服务端后台上传，前端「上传任务」）；
+//   - offline：离线下载（aria2 / qBittorrent 下载完成后导入「全部文件」，前端「离线下载」）。
 const (
-	TransferTypeImport = "import"
-	TransferTypeExport = "export"
+	TransferTypeImport  = "import"
+	TransferTypeExport  = "export"
+	TransferTypeOffline = "offline"
 )
 
 // 传输任务状态（transfer_tasks.status）。
@@ -51,8 +53,20 @@ type TransferTask struct {
 	FailedCount   int    `gorm:"column:failed_count"`
 	Status        string `gorm:"column:status;size:16"`
 	Error         string `gorm:"column:error"`
-	// Result 成功完成后的 MountTransferResult JSON（含新建文件 DTO / 文件夹导入统计）。
+	// Result 成功完成后的 MountTransferResult / OfflineResult JSON（含新建文件 DTO / 统计）。
 	Result *string `gorm:"column:result"`
+	// SourceType 仅 offline 使用：magnet / http / torrent。
+	SourceType string `gorm:"column:source_type;size:16"`
+	// Source 仅 offline 使用：磁力链接 / HTTP 直链；种子任务保存原始文件名用于展示。
+	Source string `gorm:"column:source;size:2048"`
+	// TorrentData 仅 offline 种子任务使用：Base64 编码的 .torrent 文件内容（成功 / 移除后清理）。
+	TorrentData *string `gorm:"column:torrent_data"`
+	// ExternalID 下载器侧任务 ID（aria2 GID / qBittorrent hash）。
+	ExternalID string `gorm:"column:external_id;size:128"`
+	// Downloader 提交任务时使用的下载器类型（aria2 / qbittorrent）。
+	Downloader string `gorm:"column:downloader;size:16"`
+	// Progress 0-100 百分比进度（仅 offline 使用；import / export 仍按字节与计数展示）。
+	Progress float64 `gorm:"column:progress"`
 	// MetaIP / MetaUA 入队请求元信息：后台执行完成后写审计日志使用。
 	MetaIP     string     `gorm:"column:meta_ip;size:64"`
 	MetaUA     string     `gorm:"column:meta_ua;size:255"`

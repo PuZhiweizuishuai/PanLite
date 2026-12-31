@@ -57,17 +57,23 @@ type TransferDTO struct {
 	Status           string          `json:"status"`
 	Error            string          `json:"error,omitempty"`
 	Result           json.RawMessage `json:"result,omitempty"`
-	CreatedAt        time.Time       `json:"created_at"`
-	UpdatedAt        time.Time       `json:"updated_at"`
-	StartedAt        *time.Time      `json:"started_at,omitempty"`
-	FinishedAt       *time.Time      `json:"finished_at,omitempty"`
+	// 离线下载（type=offline）专属字段：来源类型、来源、进度百分比与下载器类型。
+	SourceType string     `json:"source_type,omitempty"`
+	Source     string     `json:"source,omitempty"`
+	Progress   float64    `json:"progress,omitempty"`
+	Downloader string     `json:"downloader,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
 // TransferListResult 是 GET /transfers 的返回：任务列表 + 各类型进行中数量（顶栏角标 / 分栏角标）。
 type TransferListResult struct {
-	Items        []TransferDTO `json:"items"`
-	ImportActive int64         `json:"import_active"`
-	ExportActive int64         `json:"export_active"`
+	Items         []TransferDTO `json:"items"`
+	ImportActive  int64         `json:"import_active"`
+	ExportActive  int64         `json:"export_active"`
+	OfflineActive int64         `json:"offline_active"`
 }
 
 // TransferService 管理用户级跨服务器传输任务的入队、后台执行、进度与生命周期。
@@ -76,6 +82,8 @@ type TransferService struct {
 	storages *StorageService
 	logger   *slog.Logger
 	workers  int
+	// offline 离线下载服务：负责 offline 类型任务的取消 / 重试委托。
+	offline *OfflineService
 
 	wake chan struct{}
 
@@ -101,6 +109,11 @@ func NewTransferService(store *repository.Store, storages *StorageService, logge
 		cancels:         map[uint64]context.CancelFunc{},
 		cancelRequested: map[uint64]bool{},
 	}
+}
+
+// SetOfflineService 注入离线下载服务（由 Services 初始化时调用）。
+func (s *TransferService) SetOfflineService(offline *OfflineService) {
+	s.offline = offline
 }
 
 func (s *TransferService) notify() {
@@ -259,8 +272,8 @@ func (s *TransferService) EnqueueExport(ctx context.Context, userID, policyID, f
 
 // List 返回用户的传输任务列表（最新在前）与各类型进行中数量。
 func (s *TransferService) List(ctx context.Context, userID uint64, typ string, limit int) (*TransferListResult, error) {
-	if typ != "" && typ != model.TransferTypeImport && typ != model.TransferTypeExport {
-		return nil, validationError("type 仅支持 import / export")
+	if typ != "" && typ != model.TransferTypeImport && typ != model.TransferTypeExport && typ != model.TransferTypeOffline {
+		return nil, validationError("type 仅支持 import / export / offline")
 	}
 	items, err := s.store.Transfers.ListByUser(ctx, userID, typ, limit)
 	if err != nil {
@@ -271,9 +284,10 @@ func (s *TransferService) List(ctx context.Context, userID uint64, typ string, l
 		return nil, err
 	}
 	out := &TransferListResult{
-		Items:        make([]TransferDTO, 0, len(items)),
-		ImportActive: active[model.TransferTypeImport],
-		ExportActive: active[model.TransferTypeExport],
+		Items:         make([]TransferDTO, 0, len(items)),
+		ImportActive:  active[model.TransferTypeImport],
+		ExportActive:  active[model.TransferTypeExport],
+		OfflineActive: active[model.TransferTypeOffline],
 	}
 	for i := range items {
 		out.Items = append(out.Items, toTransferDTO(&items[i]))
@@ -296,6 +310,9 @@ func (s *TransferService) Cancel(ctx context.Context, userID, id uint64) error {
 	t, err := s.getOwned(ctx, userID, id)
 	if err != nil {
 		return err
+	}
+	if t.Type == model.TransferTypeOffline && s.offline != nil {
+		return s.offline.CancelTask(ctx, userID, id, RequestMeta{IP: t.MetaIP, UserAgent: t.MetaUA})
 	}
 	switch t.Status {
 	case model.TransferStatusPending:
@@ -322,6 +339,12 @@ func (s *TransferService) Retry(ctx context.Context, userID, id uint64) (*Transf
 	t, err := s.getOwned(ctx, userID, id)
 	if err != nil {
 		return nil, err
+	}
+	if t.Type == model.TransferTypeOffline {
+		if s.offline == nil {
+			return nil, errs.New(errs.CodeInternal, http.StatusInternalServerError, "离线下载服务未初始化")
+		}
+		return s.offline.RetryTask(ctx, userID, id, RequestMeta{IP: t.MetaIP, UserAgent: t.MetaUA})
 	}
 	if t.Status != model.TransferStatusFailed && t.Status != model.TransferStatusCanceled {
 		return nil, validationError("仅失败或已取消的任务可重试")
@@ -350,8 +373,8 @@ func (s *TransferService) Remove(ctx context.Context, userID, id uint64) error {
 
 // ClearFinished 清理用户全部已结束任务记录（typ 为空时清理所有类型）。
 func (s *TransferService) ClearFinished(ctx context.Context, userID uint64, typ string) (int64, error) {
-	if typ != "" && typ != model.TransferTypeImport && typ != model.TransferTypeExport {
-		return 0, validationError("type 仅支持 import / export")
+	if typ != "" && typ != model.TransferTypeImport && typ != model.TransferTypeExport && typ != model.TransferTypeOffline {
+		return 0, validationError("type 仅支持 import / export / offline")
 	}
 	return s.store.Transfers.ClearFinished(ctx, userID, typ)
 }
@@ -559,6 +582,10 @@ func toTransferDTO(t *model.TransferTask) TransferDTO {
 		FailedCount:      t.FailedCount,
 		Status:           t.Status,
 		Error:            t.Error,
+		SourceType:       t.SourceType,
+		Source:           t.Source,
+		Progress:         t.Progress,
+		Downloader:       t.Downloader,
 		CreatedAt:        t.CreatedAt,
 		UpdatedAt:        t.UpdatedAt,
 		StartedAt:        t.StartedAt,

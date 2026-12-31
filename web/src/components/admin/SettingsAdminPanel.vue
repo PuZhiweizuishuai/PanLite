@@ -4,6 +4,7 @@ import {
   getAdminSettings,
   refreshMissingThumbnails,
   sendTestMail,
+  testOfflineDownloader,
   updateAdminSettings,
 } from '@/api/admin'
 import { useToastStore } from '@/stores/toast'
@@ -30,6 +31,13 @@ const mailPasswordSet = ref(false)
 const testMailTo = ref('')
 const sendingTestMail = ref(false)
 const testMailResult = ref('')
+// 离线下载（aria2 / qBittorrent）配置状态
+const savedOfflineEnabled = ref(false)
+const offlineAria2SecretSet = ref(false)
+const offlineQbPasswordSet = ref(false)
+const testingOffline = ref(false)
+const offlineTestResult = ref('')
+const offlineTestOk = ref(false)
 
 const form = reactive({
   site_name: '',
@@ -43,6 +51,7 @@ const form = reactive({
   password_min_length: 8,
   share_default_expire_days: 7,
   share_max_downloads: 0,
+  share_direct_enabled: false,
   thumbnail_enabled: false,
   chat_enabled: false,
   mail_enabled: false,
@@ -52,6 +61,14 @@ const form = reactive({
   mail_password: '',
   mail_from: '',
   mail_ssl: true,
+  offline_enabled: false,
+  offline_downloader: 'aria2',
+  offline_aria2_rpc_url: '',
+  offline_aria2_secret: '',
+  offline_qbittorrent_url: '',
+  offline_qbittorrent_username: '',
+  offline_qbittorrent_password: '',
+  offline_download_dir: '',
 })
 
 const registerModes = [
@@ -125,6 +142,49 @@ const canSendTestMail = computed(
   () => form.mail_enabled && savedMailEnabled.value && !loading.value && !saving.value,
 )
 
+const canTestOffline = computed(() => {
+  if (loading.value || saving.value || testingOffline.value) return false
+  if (form.offline_downloader === 'qbittorrent') {
+    return Boolean(form.offline_qbittorrent_url.trim())
+  }
+  return Boolean(form.offline_aria2_rpc_url.trim())
+})
+
+function applyOfflineForm(data) {
+  savedOfflineEnabled.value = Boolean(data.offline_enabled)
+  offlineAria2SecretSet.value = Boolean(data.offline_aria2_secret_set)
+  offlineQbPasswordSet.value = Boolean(data.offline_qbittorrent_password_set)
+  Object.assign(form, {
+    offline_enabled: Boolean(data.offline_enabled),
+    offline_downloader: data.offline_downloader === 'qbittorrent' ? 'qbittorrent' : 'aria2',
+    offline_aria2_rpc_url: data.offline_aria2_rpc_url ?? '',
+    offline_aria2_secret: '',
+    offline_qbittorrent_url: data.offline_qbittorrent_url ?? '',
+    offline_qbittorrent_username: data.offline_qbittorrent_username ?? '',
+    offline_qbittorrent_password: '',
+    offline_download_dir: data.offline_download_dir ?? '',
+  })
+}
+
+async function testOfflineConnection() {
+  offlineTestResult.value = ''
+  offlineTestOk.value = false
+  testingOffline.value = true
+  try {
+    const data = await testOfflineDownloader()
+    const downloader = data?.downloader === 'qbittorrent' ? 'qBittorrent' : 'aria2'
+    const version = data?.version ? ` ${data.version}` : ''
+    offlineTestResult.value = `连接成功：${downloader}${version}（测试使用已保存的配置）`
+    offlineTestOk.value = true
+    toast.success('离线下载器连接成功')
+  } catch (err) {
+    offlineTestResult.value = err?.message || '连接测试失败，请检查下载器配置'
+    toast.error(offlineTestResult.value)
+  } finally {
+    testingOffline.value = false
+  }
+}
+
 async function sendMailTest() {
   testMailResult.value = ''
   const to = testMailTo.value.trim()
@@ -193,6 +253,7 @@ async function load() {
       password_min_length: data.password_min_length ?? 8,
       share_default_expire_days: data.share_default_expire_days ?? 0,
       share_max_downloads: data.share_max_downloads ?? 0,
+      share_direct_enabled: Boolean(data.share_direct_enabled),
       thumbnail_enabled: thumbnailEnabled,
       chat_enabled: Boolean(data.chat_enabled),
       mail_enabled: Boolean(data.mail_enabled),
@@ -203,6 +264,7 @@ async function load() {
       mail_from: data.mail_from ?? '',
       mail_ssl: Boolean(data.mail_ssl),
     })
+    applyOfflineForm(data)
   } catch (err) {
     error.value = err?.message || '加载系统设置失败'
   } finally {
@@ -253,6 +315,26 @@ async function save() {
       return
     }
   }
+  const aria2RpcUrl = form.offline_aria2_rpc_url.trim()
+  const qbUrl = form.offline_qbittorrent_url.trim()
+  if (aria2RpcUrl && !/^https?:\/\//i.test(aria2RpcUrl)) {
+    error.value = 'aria2 RPC 地址需以 http:// 或 https:// 开头'
+    return
+  }
+  if (qbUrl && !/^https?:\/\//i.test(qbUrl)) {
+    error.value = 'qBittorrent WebUI 地址需以 http:// 或 https:// 开头'
+    return
+  }
+  if (form.offline_enabled) {
+    if (form.offline_downloader === 'aria2' && !aria2RpcUrl) {
+      error.value = '开启离线下载前请填写 aria2 RPC 地址'
+      return
+    }
+    if (form.offline_downloader === 'qbittorrent' && !qbUrl) {
+      error.value = '开启离线下载前请填写 qBittorrent WebUI 地址'
+      return
+    }
+  }
   saving.value = true
   try {
     const payload = {
@@ -265,6 +347,7 @@ async function save() {
       password_min_length: Number(form.password_min_length),
       share_default_expire_days: Number(form.share_default_expire_days),
       share_max_downloads: Number(form.share_max_downloads),
+      share_direct_enabled: Boolean(form.share_direct_enabled),
       thumbnail_enabled: Boolean(form.thumbnail_enabled),
       mail_enabled: Boolean(form.mail_enabled),
       mail_host: form.mail_host.trim(),
@@ -272,9 +355,20 @@ async function save() {
       mail_user: form.mail_user.trim(),
       mail_from: form.mail_from.trim(),
       mail_ssl: Boolean(form.mail_ssl),
+      offline_enabled: Boolean(form.offline_enabled),
+      offline_downloader: form.offline_downloader,
+      offline_aria2_rpc_url: aria2RpcUrl,
+      offline_qbittorrent_url: qbUrl,
+      offline_qbittorrent_username: form.offline_qbittorrent_username.trim(),
+      offline_download_dir: form.offline_download_dir.trim(),
     }
     // 密码留空表示保持已保存密码不变
     if (form.mail_password) payload.mail_password = form.mail_password
+    // 离线下载密钥 / 密码留空表示保持已保存值不变
+    if (form.offline_aria2_secret) payload.offline_aria2_secret = form.offline_aria2_secret
+    if (form.offline_qbittorrent_password) {
+      payload.offline_qbittorrent_password = form.offline_qbittorrent_password
+    }
     // 聊天总开关仅超级管理员可修改：其他管理员不提交该字段，避免越权保存被服务端拒绝
     if (currentUser.isSuperAdmin) payload.chat_enabled = Boolean(form.chat_enabled)
     const data = await updateAdminSettings(payload)
@@ -301,6 +395,7 @@ async function save() {
       password_min_length: data.password_min_length,
       share_default_expire_days: data.share_default_expire_days,
       share_max_downloads: data.share_max_downloads,
+      share_direct_enabled: Boolean(data.share_direct_enabled),
       thumbnail_enabled: thumbnailEnabled,
       chat_enabled: Boolean(data.chat_enabled),
       mail_enabled: Boolean(data.mail_enabled),
@@ -311,6 +406,12 @@ async function save() {
       mail_from: data.mail_from ?? '',
       mail_ssl: Boolean(data.mail_ssl),
     })
+    applyOfflineForm(data)
+    offlineTestResult.value = ''
+    offlineTestOk.value = false
+    // 功能开关（直链分享 / 离线下载 / 聊天）随个人资料下发：保存后立即刷新当前会话资料，
+    // 让管理员自己的页面入口即时生效，无需重新登录或刷新页面
+    currentUser.fetchProfile().catch(() => {})
     toast.success('系统设置已保存并即时生效')
   } catch (err) {
     error.value = err?.message || '保存系统设置失败'
@@ -504,6 +605,44 @@ onMounted(load)
         </div>
       </div>
 
+      <!-- 文件直链分享（对象存储风格，独立权限 share:direct） -->
+      <div class="card border border-base-300 bg-base-100 shadow-sm">
+        <div class="card-body gap-4 p-4">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="card-title text-base">
+              <Icon name="link" :size="18" />
+              文件直链分享
+            </h2>
+            <span
+              class="badge badge-sm"
+              :class="form.share_direct_enabled ? 'badge-success' : 'badge-ghost'"
+            >
+              {{ form.share_direct_enabled ? '已开启' : '未开启' }}
+            </span>
+          </div>
+          <div class="rounded-box border border-base-300 bg-base-100 p-3">
+            <label class="flex cursor-pointer items-center gap-3">
+              <input
+                v-model="form.share_direct_enabled"
+                type="checkbox"
+                class="toggle toggle-primary toggle-sm"
+                aria-label="开启直链分享"
+              />
+              <span class="flex flex-col">
+                <span class="text-sm font-medium">开启直链分享功能</span>
+                <span class="text-xs text-base-content/60">
+                  默认关闭。类似对象存储的直链：访问链接直接返回文件原始内容（无落地页），图片 /
+                  音视频 / PDF 等安全类型内联展示并支持 Range 断点续传，其余类型强制按附件下载。
+                  直链是独立权限
+                  share:direct：普通用户默认不具备，需要管理员在「角色与权限」中显式授予；
+                  关闭后所有已创建的直链立即失效，重新开启后恢复。
+                </span>
+              </span>
+            </label>
+          </div>
+        </div>
+      </div>
+
       <!-- 缩略图生成 -->
       <div class="card border border-base-300 bg-base-100 shadow-sm">
         <div class="card-body gap-4 p-4">
@@ -593,6 +732,195 @@ onMounted(load)
               </span>
             </label>
           </div>
+        </div>
+      </div>
+
+      <!-- 离线下载（aria2 / qBittorrent） -->
+      <div class="card border border-base-300 bg-base-100 shadow-sm">
+        <div class="card-body gap-4 p-4">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="card-title text-base">
+              <Icon name="cloud-download" :size="18" />
+              离线下载
+            </h2>
+            <span
+              class="badge badge-sm"
+              :class="form.offline_enabled ? 'badge-success' : 'badge-ghost'"
+            >
+              {{ form.offline_enabled ? '已开启' : '未开启' }}
+            </span>
+          </div>
+
+          <div class="rounded-box border border-base-300 bg-base-100 p-3">
+            <label class="flex cursor-pointer items-center gap-3">
+              <input
+                v-model="form.offline_enabled"
+                type="checkbox"
+                class="toggle toggle-primary toggle-sm"
+                aria-label="开启离线下载"
+              />
+              <span class="flex flex-col">
+                <span class="text-sm font-medium">开启离线下载功能</span>
+                <span class="text-xs text-base-content/60">
+                  开启后，拥有「使用离线下载」权限的用户可在「全部文件」创建磁力链接、HTTP 链接（仅
+                  aria2）或种子下载任务，服务端下载完成后自动保存到用户指定的文件夹；关闭后新任务会被拒绝，已有任务进度仍可在传输列表中查看。
+                </span>
+              </span>
+            </label>
+          </div>
+
+          <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <label class="fieldset">
+              <span class="fieldset-legend text-xs">下载器</span>
+              <select v-model="form.offline_downloader" class="select select-bordered w-full">
+                <option value="aria2">aria2（JSON-RPC，支持磁力 / HTTP / 种子）</option>
+                <option value="qbittorrent">
+                  qBittorrent（WebUI，支持磁力 / 种子，不支持 HTTP）
+                </option>
+              </select>
+              <span class="text-xs text-base-content/50">
+                配置好任意一个下载器即可使用，切换后请保存并测试连接
+              </span>
+            </label>
+            <label class="fieldset">
+              <span class="fieldset-legend text-xs">下载临时目录（可选）</span>
+              <input
+                v-model="form.offline_download_dir"
+                type="text"
+                class="input input-bordered w-full"
+                placeholder="留空使用下载器默认目录"
+                maxlength="512"
+                autocomplete="off"
+              />
+              <span class="text-xs text-base-content/50">
+                PanLite 服务端需能读取此目录；与下载器在同一台服务器时建议留空
+              </span>
+            </label>
+          </div>
+
+          <!-- aria2 配置 -->
+          <div
+            v-if="form.offline_downloader === 'aria2'"
+            class="grid grid-cols-1 gap-4 rounded-box border border-base-300 bg-base-200/40 p-3 md:grid-cols-2"
+          >
+            <label class="fieldset">
+              <span class="fieldset-legend text-xs">aria2 RPC 地址</span>
+              <input
+                v-model="form.offline_aria2_rpc_url"
+                type="url"
+                class="input input-bordered input-sm w-full"
+                placeholder="http://127.0.0.1:6800/jsonrpc"
+                maxlength="512"
+                autocomplete="off"
+              />
+            </label>
+            <label class="fieldset">
+              <span class="fieldset-legend text-xs">aria2 RPC 密钥（Secret，可选）</span>
+              <input
+                v-model="form.offline_aria2_secret"
+                type="password"
+                class="input input-bordered input-sm w-full"
+                :placeholder="offlineAria2SecretSet ? '已设置，留空保持不变' : '未设置则留空'"
+                maxlength="512"
+                autocomplete="new-password"
+              />
+              <span class="text-xs text-base-content/50">
+                {{
+                  offlineAria2SecretSet
+                    ? '密钥已加密保存，出于安全不回显'
+                    : '对应 aria2 启动参数 --rpc-secret'
+                }}
+              </span>
+            </label>
+          </div>
+
+          <!-- qBittorrent 配置 -->
+          <div
+            v-else
+            class="grid grid-cols-1 gap-4 rounded-box border border-base-300 bg-base-200/40 p-3 md:grid-cols-2"
+          >
+            <label class="fieldset md:col-span-2">
+              <span class="fieldset-legend text-xs">qBittorrent WebUI 地址</span>
+              <input
+                v-model="form.offline_qbittorrent_url"
+                type="url"
+                class="input input-bordered input-sm w-full"
+                placeholder="http://127.0.0.1:8080"
+                maxlength="512"
+                autocomplete="off"
+              />
+            </label>
+            <label class="fieldset">
+              <span class="fieldset-legend text-xs">WebUI 用户名</span>
+              <input
+                v-model="form.offline_qbittorrent_username"
+                type="text"
+                class="input input-bordered input-sm w-full"
+                placeholder="如 admin"
+                maxlength="128"
+                autocomplete="off"
+              />
+            </label>
+            <label class="fieldset">
+              <span class="fieldset-legend text-xs">WebUI 密码</span>
+              <input
+                v-model="form.offline_qbittorrent_password"
+                type="password"
+                class="input input-bordered input-sm w-full"
+                :placeholder="offlineQbPasswordSet ? '已设置，留空保持不变' : '请输入 WebUI 密码'"
+                maxlength="512"
+                autocomplete="new-password"
+              />
+              <span class="text-xs text-base-content/50">
+                {{
+                  offlineQbPasswordSet ? '密码已加密保存，出于安全不回显' : '密码使用主密钥加密保存'
+                }}
+              </span>
+            </label>
+          </div>
+
+          <div class="rounded-box border border-base-300 bg-base-200/40 p-3">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div class="min-w-0 text-xs text-base-content/70">
+                <p class="text-sm font-medium text-base-content/90">测试下载器连接</p>
+                <p class="mt-1">
+                  测试使用已保存的配置；修改下载器设置后请先点击页面底部「保存设置」再测试。
+                </p>
+                <p v-if="form.offline_enabled && !savedOfflineEnabled" class="mt-1 text-warning">
+                  离线下载尚未保存为开启状态，请先保存设置。
+                </p>
+                <p
+                  v-if="offlineTestResult"
+                  role="status"
+                  aria-live="polite"
+                  class="mt-1 break-all"
+                  :class="offlineTestOk ? 'text-success' : 'text-error'"
+                >
+                  {{ offlineTestResult }}
+                </p>
+              </div>
+              <button
+                type="button"
+                class="btn btn-outline btn-sm shrink-0"
+                :disabled="!canTestOffline"
+                @click="testOfflineConnection"
+              >
+                <span v-if="testingOffline" class="loading loading-spinner loading-xs"></span>
+                <Icon v-else name="server" :size="16" />
+                {{ testingOffline ? '正在测试…' : '测试连接' }}
+              </button>
+            </div>
+          </div>
+
+          <p class="text-xs text-base-content/55">
+            <Icon name="info" :size="13" class="mr-1 inline" />
+            离线下载为独立权限，普通用户默认没有；请在「角色与权限」中为对应用户角色授权「使用离线下载」。
+            {{
+              form.offline_downloader === 'qbittorrent'
+                ? 'qBittorrent 不支持 HTTP 直链。'
+                : 'aria2 支持磁力链接、HTTP 直链与种子文件。'
+            }}
+          </p>
         </div>
       </div>
 

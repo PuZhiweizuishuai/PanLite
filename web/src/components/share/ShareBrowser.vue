@@ -2,8 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Icon from '@/components/common/Icon.vue'
 import AppPagination from '@/components/common/AppPagination.vue'
-import ImagePreview from '@/components/preview/ImagePreview.vue'
-import MarkdownView from '@/components/preview/MarkdownView.vue'
+import PreviewModal from '@/components/preview/PreviewModal.vue'
 import { triggerBlobDownload } from '@/api/files'
 import {
   browseInternalShare,
@@ -18,13 +17,14 @@ import {
   getPublicContent,
 } from '@/api/shares'
 import { useToastStore } from '@/stores/toast'
-import { fileVisual, previewKindFor } from '@/utils/fileType'
+import { fileVisual, isPreviewImage, previewKindFor } from '@/utils/fileType'
 import { formatBytes, formatDateTime } from '@/utils/format'
 
 /**
  * 分享内容浏览器：公开落地页与「共享给我」共用。
  * - 文件夹：面包屑、分页、多选、打包下载；
- * - 文件：可预览（图片 / 音视频 / PDF 经 Blob；文本 / Markdown 经 /content 交 Vditor 渲染）与下载；
+ * - 文件：预览复用文件管理的 PreviewModal（图片为沉浸式灯箱 ImagePreview，支持缩放 /
+ *   旋转 / 上一张下一张；音视频 / PDF 经 Blob；文本 / Markdown 经 /content 交 Vditor 渲染）与下载；
  * - 通过 mode 区分公开（令牌头 X-Share-Token）与内部（登录态 ACL）请求。
  */
 const props = defineProps({
@@ -148,87 +148,96 @@ function hasPreview(file) {
   return allowPreview.value && previewKindFor(file) !== 'none'
 }
 
-// ---------- 预览 ----------
-const preview = ref({
-  open: false,
-  file: null,
-  loading: false,
-  error: '',
-  kind: 'none',
-  content: '',
-  language: 'plaintext',
-  objectUrl: '',
-})
+// ---------- 预览（复用文件管理 PreviewModal / ImagePreview 灯箱） ----------
+const previewOpen = ref(false)
+const previewFile = ref(null)
+const previewImages = computed(() =>
+  items.value.filter((it) => it.kind === 'file' && isPreviewImage(it)),
+)
 
-function revokePreviewUrl() {
-  if (preview.value.objectUrl) {
-    URL.revokeObjectURL(preview.value.objectUrl)
-    preview.value.objectUrl = ''
-  }
+// 分享预览接口返回 Blob：统一包装为 object URL 交给 PreviewRouter。
+// 记录所有创建过的 URL，关闭预览 / 组件卸载时统一 revoke，避免内存泄漏。
+const previewBlobUrls = new Set()
+
+function revokePreviewUrls() {
+  previewBlobUrls.forEach((url) => URL.revokeObjectURL(url))
+  previewBlobUrls.clear()
 }
 
 function closePreview() {
-  revokePreviewUrl()
-  preview.value = {
-    open: false,
-    file: null,
-    loading: false,
-    error: '',
-    kind: 'none',
-    content: '',
-    language: 'plaintext',
-    objectUrl: '',
-  }
+  previewOpen.value = false
+  previewFile.value = null
+  revokePreviewUrls()
 }
 
-async function openPreview(file) {
-  if (!hasPreview(file)) return
-  revokePreviewUrl()
-  const kind = previewKindFor(file)
-  preview.value = {
-    open: true,
-    file,
-    loading: true,
-    error: '',
-    kind,
-    content: '',
-    language: 'plaintext',
-    objectUrl: '',
+/** 预览请求失败：需要重新解锁时关闭预览并通知外层弹出密码门禁。 */
+function handlePreviewError(err) {
+  if (Number(err?.code) === 50003) {
+    closePreview()
+    emit('need-unlock')
   }
-  try {
+  throw err
+}
+
+/** 分享场景的预览数据源：替代 PreviewRouter 默认的 /files 登录态接口。 */
+const previewSource = {
+  async getPreviewUrl(file) {
+    const kind = previewKindFor(file)
+    if (kind === 'none' || kind === 'archive') {
+      // 分享页不提供压缩包在线浏览 / 解压：提示仅下载
+      return { supported: false, kind: 'none', name: file.name, size: file.size }
+    }
     if (kind === 'text' || kind === 'markdown') {
-      const res =
-        props.mode === 'public'
-          ? await getPublicContent(props.token, file.id, props.shareToken)
-          : await getInternalContent(props.shareId, file.id)
-      const content = res?.content ?? ''
-      if (kind === 'markdown') {
-        preview.value.content = content
-      } else {
-        const lang = res?.language || file.extension || 'plaintext'
-        preview.value.language = lang || 'plaintext'
-        preview.value.content = content
-      }
-    } else {
+      return { supported: true, kind, mode: 'api', name: file.name, size: file.size }
+    }
+    try {
       const res =
         props.mode === 'public'
           ? await fetchPublicPreview(props.token, file.id, props.shareToken)
           : await fetchInternalPreview(props.shareId, file.id)
-      preview.value.objectUrl = URL.createObjectURL(res.blob)
+      const url = URL.createObjectURL(res.blob)
+      previewBlobUrls.add(url)
+      return { supported: true, kind, mode: 'url', url, name: file.name, size: file.size }
+    } catch (err) {
+      handlePreviewError(err)
     }
-  } catch (err) {
-    errorCode.value = Number(err?.code || 0)
-    preview.value.error = err?.message || '预览失败'
-  } finally {
-    preview.value.loading = false
-  }
+  },
+  async getContent(file) {
+    try {
+      const res =
+        props.mode === 'public'
+          ? await getPublicContent(props.token, file.id, props.shareToken)
+          : await getInternalContent(props.shareId, file.id)
+      return {
+        content: res?.content ?? '',
+        language: res?.language || file.extension || 'plaintext',
+        name: file.name,
+      }
+    } catch (err) {
+      handlePreviewError(err)
+    }
+  },
+}
+
+function openPreview(file) {
+  if (!hasPreview(file)) return
+  previewFile.value = file
+  previewOpen.value = true
+}
+
+function handlePreviewNavigate(file) {
+  if (file) previewFile.value = file
 }
 
 // ---------- 下载 / ZIP ----------
 const downloadingId = ref(0)
 
 async function handleDownload(file) {
-  if (!canDownload.value || downloadingId.value) return
+  if (downloadingId.value) return
+  if (!canDownload.value) {
+    toast.error(limitReached.value ? '该分享的下载次数已达上限' : '该分享不允许下载')
+    return
+  }
   downloadingId.value = file.id
   try {
     const res =
@@ -282,7 +291,7 @@ function onItemClick(file) {
   else if (hasPreview(file)) openPreview(file)
 }
 
-onBeforeUnmount(revokePreviewUrl)
+onBeforeUnmount(revokePreviewUrls)
 
 defineExpose({ reload: () => load(page.value), download: handleDownload })
 </script>
@@ -486,88 +495,17 @@ defineExpose({ reload: () => load(page.value), download: handleDownload })
       @change="({ page: p }) => goPage(p)"
     />
 
-    <!-- 预览浮层 -->
-    <div
-      v-if="preview.open"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-6"
-      role="dialog"
-      aria-modal="true"
-      :aria-label="`预览 ${preview.file?.name || ''}`"
-      @click.self="closePreview"
-    >
-      <div
-        class="flex max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-box bg-base-100 shadow-2xl"
-      >
-        <div class="flex items-center gap-2 border-b border-base-300 px-3 py-2">
-          <Icon name="eye" :size="16" class="shrink-0 text-primary" />
-          <span class="min-w-0 flex-1 truncate text-sm font-medium">
-            {{ preview.file?.name }}
-          </span>
-          <button
-            v-if="preview.file && allowDownload"
-            class="btn btn-ghost btn-xs gap-1"
-            type="button"
-            :disabled="!canDownload"
-            @click="handleDownload(preview.file)"
-          >
-            <Icon name="download" :size="14" />
-            下载
-          </button>
-          <button
-            class="btn btn-ghost btn-xs btn-square"
-            type="button"
-            aria-label="关闭预览"
-            @click="closePreview"
-          >
-            <Icon name="x-mark" :size="16" />
-          </button>
-        </div>
-        <div class="min-h-0 flex-1 overflow-auto bg-base-200/50 p-3 sm:p-4">
-          <div
-            v-if="preview.loading"
-            class="flex items-center justify-center gap-2 py-16 text-sm text-base-content/60"
-          >
-            <span class="loading loading-spinner loading-sm"></span>
-            正在加载预览…
-          </div>
-          <div v-else-if="preview.error" class="py-12 text-center text-sm text-error">
-            {{ preview.error }}
-          </div>
-          <template v-else>
-            <div
-              v-if="preview.kind === 'image'"
-              class="h-[68vh] overflow-hidden rounded-box bg-[#0b0d12]"
-            >
-              <ImagePreview :src="preview.objectUrl" :name="preview.file?.name || ''" />
-            </div>
-            <video
-              v-else-if="preview.kind === 'video'"
-              :src="preview.objectUrl"
-              controls
-              class="mx-auto max-h-[68vh] w-full rounded bg-black"
-            ></video>
-            <audio
-              v-else-if="preview.kind === 'audio'"
-              :src="preview.objectUrl"
-              controls
-              class="mx-auto mt-8 w-full max-w-xl"
-            ></audio>
-            <iframe
-              v-else-if="preview.kind === 'pdf'"
-              :src="preview.objectUrl"
-              :title="preview.file?.name"
-              class="h-[68vh] w-full rounded border border-base-300 bg-white"
-            ></iframe>
-            <div v-else class="rounded-box bg-base-100 p-3 sm:p-4">
-              <MarkdownView
-                :content="preview.content"
-                :format="preview.kind === 'markdown' ? 'markdown' : 'code'"
-                :language="preview.language"
-              />
-            </div>
-          </template>
-        </div>
-      </div>
-    </div>
+    <!-- 预览浮层：复用文件管理 PreviewModal（图片为沉浸式灯箱，支持缩放 / 旋转 / 切换） -->
+    <PreviewModal
+      :open="previewOpen"
+      :file="previewFile"
+      :images="previewImages"
+      :source="previewSource"
+      :allow-edit="false"
+      :allow-download="allowDownload"
+      @close="closePreview"
+      @navigate="handlePreviewNavigate"
+      @download="handleDownload"
+    />
   </div>
 </template>

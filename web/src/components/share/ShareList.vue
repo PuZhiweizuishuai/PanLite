@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import Icon from '@/components/common/Icon.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import { revokeShare, shareLink } from '@/api/shares'
+import { revokeShare, directLink, shareLink } from '@/api/shares'
 import { useToastStore } from '@/stores/toast'
 import { formatBytes, formatDateTime } from '@/utils/format'
 
@@ -33,10 +33,20 @@ function isActive(share) {
   return share.status === 'active' && !share.expired
 }
 
+function kindLabel(kind) {
+  if (kind === 'direct') return '直链分享'
+  if (kind === 'internal') return '站内共享'
+  return '公开链接'
+}
+
+function linkOf(share) {
+  return share.kind === 'direct' ? directLink(share.token) : shareLink(share.token)
+}
+
 async function copyLink(share) {
   try {
-    await navigator.clipboard.writeText(shareLink(share.token))
-    toast.success('分享链接已复制')
+    await navigator.clipboard.writeText(linkOf(share))
+    toast.success(share.kind === 'direct' ? '直链地址已复制' : '分享链接已复制')
   } catch {
     toast.error('复制失败，请手动复制')
   }
@@ -112,7 +122,7 @@ function targetLabel(t) {
               {{ share.file_name || '（文件已删除）' }}
             </h3>
             <span class="badge badge-sm badge-outline">
-              {{ share.kind === 'public' ? '公开链接' : '站内共享' }}
+              {{ kindLabel(share.kind) }}
             </span>
             <span class="badge badge-sm" :class="statusOf(share).cls">{{
               statusOf(share).label
@@ -164,21 +174,35 @@ function targetLabel(t) {
 
         <!-- 操作 -->
         <div class="flex shrink-0 flex-wrap items-center gap-1">
-          <template v-if="share.kind === 'public' && isActive(share)">
-            <button class="btn btn-primary btn-xs gap-1" type="button" @click="copyLink(share)">
-              <Icon name="copy" :size="13" />
-              复制链接
-            </button>
-            <RouterLink
-              class="btn btn-ghost btn-xs gap-1"
-              :to="`/s/${share.token}`"
-              target="_blank"
-              rel="noopener"
-              title="打开分享落地页"
-            >
-              <Icon name="external" :size="13" />
-              打开
-            </RouterLink>
+          <template v-if="share.kind === 'public' || share.kind === 'direct'">
+            <template v-if="isActive(share)">
+              <button class="btn btn-primary btn-xs gap-1" type="button" @click="copyLink(share)">
+                <Icon name="copy" :size="13" />
+                {{ share.kind === 'direct' ? '复制直链' : '复制链接' }}
+              </button>
+              <a
+                v-if="share.kind === 'direct'"
+                class="btn btn-ghost btn-xs gap-1"
+                :href="linkOf(share)"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="在新标签页打开直链"
+              >
+                <Icon name="external" :size="13" />
+                打开
+              </a>
+              <RouterLink
+                v-else
+                class="btn btn-ghost btn-xs gap-1"
+                :to="`/s/${share.token}`"
+                target="_blank"
+                rel="noopener"
+                title="打开分享落地页"
+              >
+                <Icon name="external" :size="13" />
+                打开
+              </RouterLink>
+            </template>
           </template>
           <button
             class="btn btn-ghost btn-xs gap-1"

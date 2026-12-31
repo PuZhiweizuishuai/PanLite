@@ -4,6 +4,7 @@ import http, { getAccessToken, refreshAccessToken } from '@/api/http'
  * 分享接口封装（docs/04 §3.7）。
  * - 管理端（需登录）：/shares 创建 / 列表 / 更新 / 取消 / 日志 / 内部分享访问。
  * - 公开落地页（免登录）：/public/shares/:token 元信息 / 解锁 / 浏览 / 下载 / 预览 / 内容 / ZIP。
+ * - 直链分享（免登录，对象存储风格）：/public/direct/:token 直接返回文件原始内容。
  * - 文本与 JSON 走统一 axios 实例；文件流（下载 / 预览 / ZIP）走 fetch 以处理 Blob 与 X-Share-Token 请求头。
  */
 
@@ -13,6 +14,13 @@ const API_BASE = '/api/v1'
 export function shareLink(token) {
   if (typeof window === 'undefined') return `/s/${token}`
   return `${window.location.origin}/s/${token}`
+}
+
+/** 直链分享地址（对象存储风格，免登录直接返回文件原始内容）。 */
+export function directLink(token) {
+  const path = `/api/v1/public/direct/${encodeURIComponent(token)}`
+  if (typeof window === 'undefined') return path
+  return `${window.location.origin}${path}`
 }
 
 export function createShare(payload) {

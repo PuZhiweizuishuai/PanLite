@@ -47,6 +47,10 @@ type Profile struct {
 	Permissions []string    `json:"permissions"` // 形如 "file:read"
 	// ChatEnabled 即时聊天功能总开关（前端据此显示 / 隐藏顶栏聊天入口）。
 	ChatEnabled bool `json:"chat_enabled"`
+	// ShareDirectEnabled 直链分享功能总开关（前端据此决定是否显示直链分享选项，仍需具备 share:direct 权限）。
+	ShareDirectEnabled bool `json:"share_direct_enabled"`
+	// OfflineEnabled 离线下载功能总开关（前端据此显示 / 隐藏离线下载入口与传输列表离线分栏，仍需具备 offline:use 权限）。
+	OfflineEnabled bool `json:"offline_enabled"`
 }
 
 // AuthResult 是注册 / 登录 / 刷新后的令牌与用户信息。

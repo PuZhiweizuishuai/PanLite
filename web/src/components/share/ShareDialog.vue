@@ -2,13 +2,15 @@
 import { computed, reactive, ref, watch } from 'vue'
 import Icon from '@/components/common/Icon.vue'
 import { useToastStore } from '@/stores/toast'
-import { createShare, listShareTargets, shareLink, updateShare } from '@/api/shares'
+import { useUserStore } from '@/stores/user'
+import { createShare, directLink, listShareTargets, shareLink, updateShare } from '@/api/shares'
 import { formatBytes } from '@/utils/format'
 
 /**
  * 分享创建 / 编辑对话框（docs/05 §4、§7）。
  * - 公开分享：随机链接 /s/:token，可选密码、有效期、下载次数、预览 / 下载开关。
  * - 内部分享：指定用户或角色目标，逐项设置只读（view）/ 可编辑（edit）权限。
+ * - 直链分享（对象存储风格）：需独立权限 share:direct 且管理后台开启，仅单文件，直链直接返回原始内容。
  */
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -20,12 +22,19 @@ const props = defineProps({
 
 const emit = defineEmits(['close', 'created', 'updated'])
 const toast = useToastStore()
+const userStore = useUserStore()
 
 const isEdit = computed(() => Boolean(props.share?.id))
 const fileKind = computed(() => props.share?.file_kind || props.file?.kind || 'file')
 const fileName = computed(() => props.share?.file_name || props.file?.name || '未命名')
 const fileSize = computed(() => props.share?.file_size ?? props.file?.size ?? 0)
 const fileId = computed(() => props.share?.file_id ?? props.file?.id ?? 0)
+
+// 直链分享入口：需独立权限 share:direct，且仅支持单个文件。
+// 拥有权限但管理员未开启总开关时，选项置灰并提示原因（便于发现功能），而非完全隐藏。
+const hasDirectPermission = computed(() => userStore.hasPermission('share:direct'))
+const showDirectOption = computed(() => hasDirectPermission.value && fileKind.value === 'file')
+const canDirectShare = computed(() => showDirectOption.value && userStore.shareDirectEnabled)
 
 const form = reactive({
   kind: 'public',
@@ -39,6 +48,11 @@ const form = reactive({
 })
 const customExpire = computed(() => form.expireChoice === 'custom')
 
+// 总开关被关闭时，若当前正选中直链则回退到公开链接，避免提交被服务端拒绝
+watch(canDirectShare, (can) => {
+  if (!can && form.kind === 'direct' && !isEdit.value) form.kind = 'public'
+})
+
 const targets = ref([]) // { target_type, target_id, permission }
 const candidates = ref({ users: [], roles: [] })
 const candidatesLoaded = ref(false)
@@ -50,6 +64,12 @@ const busy = ref(false)
 const error = ref('')
 const result = ref(null) // 创建成功后的分享 DTO（展示链接 / 复制）
 const copied = ref(false)
+const resultLink = computed(() => {
+  if (!result.value) return ''
+  return result.value.kind === 'direct'
+    ? directLink(result.value.token)
+    : shareLink(result.value.token)
+})
 
 const expireOptions = [
   { value: '1', label: '1 天' },
@@ -162,16 +182,21 @@ const resolvedExpireDays = computed(() => {
 
 function validate() {
   if (!isEdit.value && !fileId.value) return '未指定要分享的文件'
-  if (form.password.length > 64) return '密码不能超过 64 个字符'
-  if (form.removePassword && form.password) return '不能同时设置新密码和移除密码'
+  if (form.kind === 'direct' && fileKind.value !== 'file')
+    return '直链分享仅支持单个文件，不支持文件夹'
+  if (form.kind !== 'direct' && form.password.length > 64) return '密码不能超过 64 个字符'
+  if (form.kind !== 'direct' && form.removePassword && form.password)
+    return '不能同时设置新密码和移除密码'
   if (form.kind === 'internal' && targets.value.length === 0)
     return '内部分享至少选择一个用户或角色'
   if (form.expireChoice !== 'keep') {
     const d = resolvedExpireDays.value
     if (!Number.isInteger(d) || d < 0 || d > 3650) return '有效期需为 0~3650 的整数（0 表示永久）'
   }
-  if (!Number.isInteger(Number(form.maxDownloads)) || Number(form.maxDownloads) < 0) {
-    return '最大下载次数需为不小于 0 的整数'
+  if (form.kind !== 'direct') {
+    if (!Number.isInteger(Number(form.maxDownloads)) || Number(form.maxDownloads) < 0) {
+      return '最大下载次数需为不小于 0 的整数'
+    }
   }
   return ''
 }
@@ -197,15 +222,16 @@ async function submit() {
         : undefined
 
     if (isEdit.value) {
-      const payload = {
-        max_downloads: maxDownloads,
-        allow_preview: form.allowPreview,
-        allow_download: form.allowDownload,
-      }
-      if (form.password) payload.password = form.password
-      if (form.removePassword) payload.password = ''
+      const payload = {}
       if (resolvedExpireDays.value !== undefined) payload.expire_days = resolvedExpireDays.value
-      if (form.kind === 'internal') payload.targets = targetPayload
+      if (form.kind !== 'direct') {
+        payload.max_downloads = maxDownloads
+        payload.allow_preview = form.allowPreview
+        payload.allow_download = form.allowDownload
+        if (form.password) payload.password = form.password
+        if (form.removePassword) payload.password = ''
+        if (form.kind === 'internal') payload.targets = targetPayload
+      }
       const dto = await updateShare(props.share.id, payload)
       toast.success('分享设置已更新')
       emit('updated', dto)
@@ -213,20 +239,30 @@ async function submit() {
       return
     }
 
-    const payload = {
-      file_id: fileId.value,
-      kind: form.kind,
-      expire_days: resolvedExpireDays.value,
-      max_downloads: maxDownloads,
-      allow_preview: form.allowPreview,
-      allow_download: form.allowDownload,
+    let payload
+    if (form.kind === 'direct') {
+      // 直链分享：不支持密码 / 下载次数限制 / 访问开关，仅提交文件、类型与有效期
+      payload = {
+        file_id: fileId.value,
+        kind: 'direct',
+        expire_days: resolvedExpireDays.value,
+      }
+    } else {
+      payload = {
+        file_id: fileId.value,
+        kind: form.kind,
+        expire_days: resolvedExpireDays.value,
+        max_downloads: maxDownloads,
+        allow_preview: form.allowPreview,
+        allow_download: form.allowDownload,
+      }
+      if (form.password) payload.password = form.password
+      if (form.kind === 'internal') payload.targets = targetPayload
     }
-    if (form.password) payload.password = form.password
-    if (form.kind === 'internal') payload.targets = targetPayload
     const dto = await createShare(payload)
     result.value = dto
     emit('created', dto)
-    if (dto.kind === 'public') {
+    if (dto.kind === 'public' || dto.kind === 'direct') {
       await copyLink(true)
     }
   } catch (err) {
@@ -239,11 +275,11 @@ async function submit() {
 async function copyLink(silent = false) {
   const dto = result.value
   if (!dto) return
-  const link = shareLink(dto.token)
+  const link = resultLink.value
   try {
     await navigator.clipboard.writeText(link)
     copied.value = true
-    if (!silent) toast.success('分享链接已复制')
+    if (!silent) toast.success(dto.kind === 'direct' ? '直链地址已复制' : '分享链接已复制')
     setTimeout(() => {
       copied.value = false
     }, 2400)
@@ -294,19 +330,29 @@ function close() {
         <div class="alert alert-success py-2 text-sm">
           <Icon name="check-circle" :size="18" />
           <span>
-            {{ result.kind === 'public' ? '公开分享已创建，链接已复制到剪贴板' : '内部分享已创建' }}
+            {{
+              result.kind === 'public'
+                ? '公开分享已创建，链接已复制到剪贴板'
+                : result.kind === 'direct'
+                  ? '直链分享已创建，直链地址已复制到剪贴板'
+                  : '内部分享已创建'
+            }}
           </span>
         </div>
-        <div v-if="result.kind === 'public'" class="space-y-1.5">
+        <div v-if="result.kind === 'public' || result.kind === 'direct'" class="space-y-1.5">
           <label class="text-xs font-medium text-base-content/60" for="share-result-link">
-            分享链接（任何人可凭链接访问）
+            {{
+              result.kind === 'direct'
+                ? '直链地址（对象存储风格，直接返回文件内容）'
+                : '分享链接（任何人可凭链接访问）'
+            }}
           </label>
           <div class="flex items-center gap-1.5">
             <input
               id="share-result-link"
               class="input input-bordered input-sm min-w-0 flex-1 font-mono text-xs"
               readonly
-              :value="shareLink(result.token)"
+              :value="resultLink"
               @focus="$event.target.select()"
             />
             <button class="btn btn-primary btn-sm gap-1" type="button" @click="copyLink(false)">
@@ -314,6 +360,10 @@ function close() {
               {{ copied ? '已复制' : '复制' }}
             </button>
           </div>
+          <p v-if="result.kind === 'direct'" class="text-xs text-base-content/50">
+            可直接嵌入 &lt;img&gt; / &lt;video&gt; / Markdown 或第三方调用；追加 ?download=1
+            可强制按附件下载。取消分享或管理员关闭直链开关后立即失效。
+          </p>
           <p v-if="result.has_password" class="text-xs text-base-content/50">
             已设置访问密码，请通过其它渠道告知访问者
           </p>
@@ -345,7 +395,7 @@ function close() {
         <!-- 分享类型（仅创建时可选） -->
         <fieldset v-if="!isEdit" class="fieldset">
           <legend class="fieldset-legend text-sm">分享方式</legend>
-          <div class="grid gap-2 sm:grid-cols-2">
+          <div class="grid gap-2" :class="showDirectOption ? 'sm:grid-cols-3' : 'sm:grid-cols-2'">
             <label
               class="flex cursor-pointer items-start gap-2 rounded-box border p-3 transition"
               :class="
@@ -388,12 +438,44 @@ function close() {
                 </span>
               </span>
             </label>
+            <label
+              v-if="showDirectOption"
+              class="flex items-start gap-2 rounded-box border p-3 transition"
+              :class="[
+                form.kind === 'direct'
+                  ? 'border-primary bg-primary/5'
+                  : 'border-base-300 hover:border-base-content/30',
+                canDirectShare ? 'cursor-pointer' : 'cursor-not-allowed opacity-60',
+              ]"
+              :title="canDirectShare ? '' : '管理员未开启直链分享功能，请在管理后台「系统设置 → 文件直链分享」中开启'"
+            >
+              <input
+                v-model="form.kind"
+                class="radio radio-primary radio-sm mt-0.5"
+                type="radio"
+                value="direct"
+                :disabled="!canDirectShare"
+              />
+              <span class="min-w-0">
+                <span class="block text-sm font-medium">直链分享</span>
+                <span class="mt-0.5 block text-xs text-base-content/55">
+                  {{
+                    canDirectShare
+                      ? '对象存储风格，链接直接返回文件内容'
+                      : '管理员未开启直链分享功能'
+                  }}
+                </span>
+              </span>
+            </label>
           </div>
         </fieldset>
 
-        <!-- 密码 -->
-        <div v-if="form.kind === 'public' || isEdit" class="grid gap-3 sm:grid-cols-2">
-          <fieldset class="fieldset">
+        <!-- 密码 / 有效期 -->
+        <div
+          v-if="form.kind === 'public' || form.kind === 'direct' || isEdit"
+          class="grid gap-3 sm:grid-cols-2"
+        >
+          <fieldset v-if="form.kind !== 'direct'" class="fieldset">
             <legend class="fieldset-legend text-sm">
               {{ isEdit ? '访问密码（留空不修改）' : '访问密码（可选）' }}
             </legend>
@@ -468,6 +550,19 @@ function close() {
               }}
             </p>
           </fieldset>
+        </div>
+
+        <!-- 直链分享说明 -->
+        <div
+          v-if="form.kind === 'direct'"
+          class="rounded-box border border-primary/30 bg-primary/5 px-3 py-2 text-xs text-base-content/70"
+        >
+          <p class="font-medium text-base-content/85">对象存储风格直链</p>
+          <p class="mt-1">
+            直链地址直接返回文件原始内容（无落地页）：图片 / 音视频 / PDF 等安全类型内联展示并支持
+            Range 断点续传，其他类型强制按附件下载；追加 ?download=1
+            可强制下载。直链不支持访问密码与下载次数限制；取消分享、到期或管理员关闭直链开关后立即失效。
+          </p>
         </div>
 
         <!-- 内部分享目标 -->
@@ -557,7 +652,7 @@ function close() {
         </fieldset>
 
         <!-- 权限与限制 -->
-        <fieldset class="fieldset">
+        <fieldset v-if="form.kind !== 'direct'" class="fieldset">
           <legend class="fieldset-legend text-sm">访问限制</legend>
           <div class="grid gap-2 sm:grid-cols-2">
             <label
