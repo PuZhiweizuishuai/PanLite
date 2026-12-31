@@ -55,16 +55,13 @@ func TestPersonalWebDAVMountAndCrossServerTransfer(t *testing.T) {
 		t.Fatalf("seed remote note: %v", err)
 	}
 
-	baseCfg := map[string]any{
-		"base_url": remote.URL + "/webdav", "username": "alice", "password": "dav-pass", "mount_path": "/remote",
-	}
-
-	// 校验：WebDAV 仅允许个人存储；缺少密码 / 非 http(s) 地址被拒绝
+	// 校验：全局管理员创建 WebDAV 存储池同样执行字段校验（缺少密码被拒绝）
 	rec, env := callAPI(t, h, http.MethodPost, "/api/v1/admin/storages", map[string]any{
-		"name": "全局 WebDAV", "driver": "webdav", "config": baseCfg,
+		"name": "全局缺密码", "driver": "webdav",
+		"config": map[string]any{"base_url": remote.URL + "/webdav", "username": "alice"},
 	}, admin.AccessToken)
 	if rec.Code != http.StatusBadRequest || env.Code != 90001 {
-		t.Fatalf("全局 webdav 应被拒绝: status=%d env=%+v", rec.Code, env)
+		t.Fatalf("全局缺密码应返回 400/90001: status=%d env=%+v", rec.Code, env)
 	}
 	rec, env = callAPI(t, h, http.MethodPost, "/api/v1/storages", map[string]any{
 		"name": "缺密码", "driver": "webdav", "config": map[string]any{"base_url": remote.URL + "/webdav", "username": "alice"},
@@ -257,6 +254,126 @@ func TestPersonalWebDAVMountAndCrossServerTransfer(t *testing.T) {
 	expectOK(t, rec, env)
 	rec, env = callAPI(t, h, http.MethodPost, base+"/test", nil, alice.AccessToken)
 	expectOK(t, rec, env)
+}
+
+// TestGlobalWebDAVPool 覆盖：管理员把 WebDAV 挂载配置为系统级全局存储池后，
+// 系统级分配可将用户上传落到 WebDAV 池（内容寻址写入），下载可用，用户侧不暴露该池配置，
+// 管理后台可见用量 / 容量，更新密码留空保留原值。
+func TestGlobalWebDAVPool(t *testing.T) {
+	srv, h, alice := newFileTestEnv(t, nil)
+	admin := adminLogin(t, srv, h)
+	remote, remoteRoot := fakeRemoteWebDAV(t, "pool", "pool-pass")
+	if err := os.MkdirAll(filepath.Join(remoteRoot, "webdav", "pool"), 0o755); err != nil {
+		t.Fatalf("mkdir remote pool: %v", err)
+	}
+
+	// 先把默认本地池容量上限压到 1 字节（写满），使系统分配顺序切换到新的 WebDAV 池
+	rec, env := callAPI(t, h, http.MethodGet, "/api/v1/admin/storages", nil, admin.AccessToken)
+	expectOK(t, rec, env)
+	existing := mustData[testStorageList](t, env)
+	if len(existing.Items) == 0 {
+		t.Fatal("缺少默认全局存储池")
+	}
+	localPool := existing.Items[0]
+	rec, env = callAPI(t, h, http.MethodPut, "/api/v1/admin/storages/"+uintToStr(localPool.ID), map[string]any{
+		"config": map[string]any{"capacity_bytes": 1},
+	}, admin.AccessToken)
+	expectOK(t, rec, env)
+
+	// 管理员创建全局 WebDAV 存储池
+	rec, env = callAPI(t, h, http.MethodPost, "/api/v1/admin/storages", map[string]any{
+		"name": "WebDAV 系统池", "driver": "webdav",
+		"config": map[string]any{
+			"base_url": remote.URL + "/webdav", "username": "pool", "password": "pool-pass",
+			"mount_path": "/pool", "user_agent": "PanLite-Pool/1.0", "capacity_bytes": 1024,
+		},
+	}, admin.AccessToken)
+	expectOK(t, rec, env)
+	pool := mustData[testStoragePolicy](t, env)
+	if pool.Driver != "webdav" || pool.Personal || pool.TransferMode != "proxy" || !pool.HasSecret || pool.Config["password"] != "" {
+		t.Fatalf("全局 webdav 池创建异常: %+v", pool)
+	}
+	if pool.RootPath != "/pool" || pool.Config["user_agent"] != "PanLite-Pool/1.0" {
+		t.Fatalf("全局 webdav 池 root_path / user_agent 异常: %+v", pool)
+	}
+	poolBase := "/api/v1/admin/storages/" + uintToStr(pool.ID)
+
+	// 连通性测试
+	rec, env = callAPI(t, h, http.MethodPost, poolBase+"/test", nil, admin.AccessToken)
+	expectOK(t, rec, env)
+
+	// 普通用户不可见管理员全局 WebDAV 池（不泄露配置 / 凭据 / 地址），也不会作为挂载空间列表项
+	rec, env = callAPI(t, h, http.MethodGet, "/api/v1/storages", nil, alice.AccessToken)
+	expectOK(t, rec, env)
+	userList := mustData[testStorageList](t, env)
+	if len(userList.Items) != 0 {
+		t.Fatalf("普通用户不应看到管理员全局存储池: %+v", userList.Items)
+	}
+	for _, secret := range []string{"WebDAV 系统池", "pool-pass", remote.URL} {
+		if strings.Contains(rec.Body.String(), secret) {
+			t.Fatalf("用户存储列表泄露全局 WebDAV 池信息 %q: %s", secret, rec.Body.String())
+		}
+	}
+
+	// 上传：系统分配命中 WebDAV 池，按内容寻址写入远端目录
+	data := []byte("system pool webdav content")
+	file := uploadTestFile(t, h, alice.AccessToken, 0, "pool.txt", data)
+	if file.PolicyID != pool.ID {
+		t.Fatalf("上传应落入 WebDAV 系统池 %d，实际 %d", pool.ID, file.PolicyID)
+	}
+	// 下载内容一致
+	rec = rawRequest(t, h, http.MethodGet, "/api/v1/files/"+uintToStr(file.ID)+"/download", nil, alice.AccessToken, nil)
+	if rec.Code != http.StatusOK || rec.Body.String() != string(data) {
+		t.Fatalf("从 WebDAV 系统池下载失败: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	// 远端挂载目录下存在内容寻址对象文件（原始字节）
+	foundObject := false
+	_ = filepath.WalkDir(filepath.Join(remoteRoot, "webdav", "pool"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if b, rerr := os.ReadFile(p); rerr == nil && string(b) == string(data) {
+				foundObject = true
+			}
+		}
+		return nil
+	})
+	if !foundObject {
+		t.Fatal("远端 WebDAV 挂载目录未找到上传的对象文件")
+	}
+
+	// 管理后台列表：用量 / 容量上限 / 剩余可用统计正确
+	rec, env = callAPI(t, h, http.MethodGet, "/api/v1/admin/storages", nil, admin.AccessToken)
+	expectOK(t, rec, env)
+	all := mustData[testStorageList](t, env)
+	var found *testStoragePolicy
+	for i := range all.Items {
+		if all.Items[i].ID == pool.ID {
+			found = &all.Items[i]
+		}
+	}
+	if found == nil || found.UsedBytes != int64(len(data)) || found.FreeBytes != 1024-int64(len(data)) ||
+		found.Capacity == nil || found.Capacity.LimitBytes != 1024 {
+		t.Fatalf("全局 WebDAV 池用量 / 容量统计异常: %+v", found)
+	}
+
+	// 更新：密码留空保留原值，仍可连通、下载不受影响
+	rec, env = callAPI(t, h, http.MethodPut, poolBase, map[string]any{
+		"name": "WebDAV 系统池（改名）",
+		"config": map[string]any{
+			"base_url": remote.URL + "/webdav", "username": "pool", "password": "", "mount_path": "/pool",
+		},
+	}, admin.AccessToken)
+	expectOK(t, rec, env)
+	rec, env = callAPI(t, h, http.MethodPost, poolBase+"/test", nil, admin.AccessToken)
+	expectOK(t, rec, env)
+	rec = rawRequest(t, h, http.MethodGet, "/api/v1/files/"+uintToStr(file.ID)+"/download", nil, alice.AccessToken, nil)
+	if rec.Code != http.StatusOK || rec.Body.String() != string(data) {
+		t.Fatalf("更新后从 WebDAV 系统池下载失败: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	// 有文件引用且作为默认 / 全局池不可随意删除（应返回冲突错误）
+	rec, env = callAPI(t, h, http.MethodDelete, poolBase, nil, admin.AccessToken)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("存在文件引用的 WebDAV 系统池不应被删除: env=%+v", env)
+	}
 }
 
 func TestOpenListMountImportAndExport(t *testing.T) {

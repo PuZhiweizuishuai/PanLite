@@ -15,7 +15,7 @@ import { formatBytes, formatDateTime } from '@/utils/format'
 
 /**
  * 管理后台 · 存储池（系统级存储池分配）：
- * - 全局 local / S3 / OpenList 存储池的 CRUD、连通测试、设为默认与删除；
+ * - 全局 local / S3 / OpenList / WebDAV 存储池的 CRUD、连通测试、设为默认与删除；
  * - 本地存储池展示真实剩余可用空间（statfs / GetDiskFreeSpaceEx）与已用容量；
  * - 管理员设置系统级存储空间分配策略：默认顺序填充（一个池满后切换到下一个池）。
  */
@@ -47,6 +47,7 @@ const driverMeta = {
   local: { label: '本地存储', icon: 'server', badge: 'badge-neutral' },
   s3: { label: 'S3 对象存储', icon: 'database', badge: 'badge-primary' },
   openlist: { label: 'OpenList', icon: 'link', badge: 'badge-secondary' },
+  webdav: { label: 'WebDAV', icon: 'link', badge: 'badge-accent' },
 }
 
 function driverInfo(driver) {
@@ -72,6 +73,11 @@ function storageSummary(policy) {
     const base = cfg.base_url || '-'
     const mount = cfg.mount_path ? ` · 挂载 ${cfg.mount_path}` : ''
     return `${base}${mount}`
+  }
+  if (policy.driver === 'webdav') {
+    const base = cfg.base_url || '-'
+    const mount = cfg.mount_path || policy.root_path || '/'
+    return `${base} · 挂载 ${mount}`
   }
   return '-'
 }
@@ -202,7 +208,7 @@ onMounted(load)
           系统存储池
         </h2>
         <p class="mt-1 text-sm text-base-content/60">
-          配置系统级存储池（本地 / S3 / OpenList）的分配顺序与容量上限；本地存储池实时展示磁盘剩余可用空间，
+          配置系统级存储池（本地 / S3 / OpenList / WebDAV）的分配顺序与容量上限；本地存储池实时展示磁盘剩余可用空间，
           普通用户只能看到系统分配的可用空间与自己的个人存储，不能查看这里的存储池详情。
         </p>
       </div>

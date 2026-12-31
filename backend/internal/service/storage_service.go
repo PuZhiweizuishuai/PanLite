@@ -22,7 +22,7 @@ import (
 )
 
 // 存储策略管理（多存储 + 系统级存储池分配）：
-// 管理员维护全局存储池（local / s3 / openlist），按 priority 顺序构成系统级存储池序列；
+// 管理员维护全局存储池（local / s3 / openlist / webdav），按 priority 顺序构成系统级存储池序列；
 // 用户只能看到自己的个人存储（s3 / openlist）与系统分配的总可用空间，不能查看/选择管理员配置的具体存储池。
 // 注意：文件仍以明文原始字节存放；配置密钥在返回时脱敏，更新时留空表示保留原值。
 
@@ -285,7 +285,7 @@ func mergePolicyConfig(existing, incoming map[string]any) map[string]any {
 	return out
 }
 
-// validatePolicy 校验策略字段；personal=true 时仅允许 s3 / openlist / webdav。
+// validatePolicy 校验策略字段；personal=true 时仅允许 s3 / openlist / webdav，personal=false 时允许 local / s3 / openlist / webdav。
 func validatePolicy(p *model.StoragePolicy, personal bool) error {
 	p.Name = strings.TrimSpace(p.Name)
 	if p.Name == "" {
@@ -300,11 +300,7 @@ func validatePolicy(p *model.StoragePolicy, personal bool) error {
 		if personal {
 			return validationError("个人存储仅支持 S3、OpenList 与 WebDAV")
 		}
-	case model.DriverS3, model.DriverOpenList:
-	case model.DriverWebDAV:
-		if !personal {
-			return validationError("WebDAV 仅支持个人存储挂载，全局存储仅支持 local / s3 / openlist")
-		}
+	case model.DriverS3, model.DriverOpenList, model.DriverWebDAV:
 	default:
 		return validationError("driver 仅支持 local / s3 / openlist / webdav")
 	}

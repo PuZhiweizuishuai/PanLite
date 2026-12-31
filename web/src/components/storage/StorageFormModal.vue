@@ -6,7 +6,7 @@ import { fetchSystemInfo } from '@/api/system'
 import { useToastStore } from '@/stores/toast'
 
 /**
- * 存储策略表单对话框：管理员全局策略（local / S3 / OpenList）与用户个人存储（S3 / OpenList / WebDAV）。
+ * 存储策略表单对话框：管理员全局策略（local / S3 / OpenList / WebDAV）与用户个人存储（S3 / OpenList / WebDAV）。
  * 编辑时密钥字段留空表示保留原值；后端返回的 config 已脱敏（密钥为空字符串）。
  */
 const props = defineProps({
@@ -29,6 +29,7 @@ const drivers = computed(() =>
         { value: 'local', label: '本地存储（local）' },
         { value: 's3', label: 'S3 兼容对象存储（s3）' },
         { value: 'openlist', label: 'OpenList（openlist）' },
+        { value: 'webdav', label: 'WebDAV 服务（webdav）' },
       ]
     : [
         { value: 's3', label: 'S3 兼容对象存储（s3）' },
@@ -539,6 +540,12 @@ async function submit() {
             挂载任意标准 WebDAV 服务（可填写其他 PanLite 实例的
             <span class="font-mono">https://host/webdav</span>）。认证使用 HTTP Basic：服务器为 PanLite
             时，用户名填账号用户名或邮箱，密码填「个人设置 → WebDAV」创建的设备专用密码（不是登录密码）。
+            <template v-if="isGlobal">
+              作为全局存储策略时，该 WebDAV 目录会作为系统级存储池（内容寻址写入对象），由系统按分配策略分配给用户使用，不会出现在用户的挂载空间列表中。
+            </template>
+            <template v-else>
+              该挂载会作为你的「挂载空间」显示在文件管理侧边栏，可浏览远端已有文件并与「全部文件」互传。
+            </template>
           </div>
           <div class="grid gap-3 sm:grid-cols-2">
             <label class="form-control w-full">
