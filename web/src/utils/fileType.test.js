@@ -39,6 +39,24 @@ describe('fileType 预览分类', () => {
     expect(isPreviewImage({ name: 'cover.png' })).toBe(true)
   })
 
+  it('压缩包格式识别为 archive 预览类型（仅 ZIP / TAR / TAR.GZ / TGZ）', () => {
+    expect(previewKindFor({ name: 'photos.zip' })).toBe('archive')
+    expect(previewKindFor({ name: 'backup.TAR' })).toBe('archive')
+    expect(previewKindFor({ name: 'logs.tar.gz' })).toBe('archive')
+    expect(previewKindFor({ name: 'pack.tgz' })).toBe('archive')
+    expect(canPreview({ name: 'pack.zip' })).toBe(true)
+    expect(isPreviewImage({ name: 'pack.zip' })).toBe(false)
+    // RAR / 7Z 等暂不支持在线预览与解压
+    expect(previewKindFor({ name: 'old.rar' })).toBe('none')
+    expect(previewKindFor({ name: 'old.7z' })).toBe('none')
+    expect(canPreview({ name: 'old.rar' })).toBe(false)
+    expect(fileVisual({ name: 'a.zip' })).toEqual({
+      icon: 'archive',
+      color: 'text-warning',
+      label: '压缩包',
+    })
+  })
+
   it('文件图标与类型标签', () => {
     expect(fileVisual({ name: 'dir', kind: 'dir' }).icon).toBe('folder')
     expect(fileVisual({ name: 'a.png' }).icon).toBe('photo')

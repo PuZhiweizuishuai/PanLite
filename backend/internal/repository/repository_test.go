@@ -140,13 +140,18 @@ func TestOpenAndMigrateSQLite(t *testing.T) {
 		t.Fatal("messages.idx_messages_created_at should exist after migration")
 	}
 
+	// 000017_history_retention_index：任务记录按状态 + 更新时间清理索引
+	if !db.Migrator().HasIndex("tasks", "idx_tasks_status_updated_at") {
+		t.Fatal("tasks.idx_tasks_status_updated_at should exist after migration")
+	}
+
 	var version int
 	var dirty bool
 	if err := sqlDB.QueryRow(`SELECT version, dirty FROM schema_migrations LIMIT 1`).Scan(&version, &dirty); err != nil {
 		t.Fatalf("query schema_migrations error = %v", err)
 	}
-	if version != 16 || dirty {
-		t.Fatalf("schema_migrations = (version=%d, dirty=%v), want (16, false)", version, dirty)
+	if version != 17 || dirty {
+		t.Fatalf("schema_migrations = (version=%d, dirty=%v), want (17, false)", version, dirty)
 	}
 
 	// 幂等：再次迁移应忽略 ErrNoChange

@@ -34,6 +34,7 @@ const (
 	PreviewKindPDF      = "pdf"
 	PreviewKindText     = "text"
 	PreviewKindMarkdown = "markdown"
+	PreviewKindArchive  = "archive"
 	PreviewKindNone     = "none"
 )
 
@@ -87,6 +88,9 @@ func PreviewKindFor(name, mimeType string) string {
 	mime := strings.ToLower(strings.TrimSpace(mimeType))
 	if ext == "svg" || mime == "image/svg+xml" {
 		return PreviewKindNone
+	}
+	if archiveFormatFor(name) != "" {
+		return PreviewKindArchive
 	}
 	switch ext {
 	case "md", "markdown":
@@ -224,6 +228,11 @@ func (s *FileService) PreviewURL(ctx context.Context, userID, id uint64) (*Previ
 		return dto, nil
 	}
 	dto.Supported = true
+	if kind == PreviewKindArchive {
+		// 压缩包预览 / 解压走专用归档接口（/files/:id/archive*、/files/:id/extract），不拉取整包内容
+		dto.Mode = "archive"
+		return dto, nil
+	}
 	if isRawInlineKind(kind) {
 		if s.signer == nil {
 			return nil, errs.Wrap(errs.CodeInternal, 500, "预览签名器未初始化", fmt.Errorf("resource signer not configured"))

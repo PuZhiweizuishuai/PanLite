@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { fetchSystemInfo } from '@/api/system'
 import { resetPassword, sendLoginEmailCode, sendPasswordResetCode } from '@/api/auth'
 import { useUserStore } from '@/stores/user'
+import { PROJECT_REPO_URL } from '@/utils/project'
 import Icon from '@/components/common/Icon.vue'
 
 /**
@@ -189,8 +190,10 @@ async function handleLogin() {
     await user.login({
       username: loginForm.username.trim(),
       password: loginForm.password,
-      totp_code: needsSecondFactor.value && secondFactorMethod.value === 'totp' ? totpCode : undefined,
-      email_code: needsSecondFactor.value && secondFactorMethod.value === 'email' ? emailCode : undefined,
+      totp_code:
+        needsSecondFactor.value && secondFactorMethod.value === 'totp' ? totpCode : undefined,
+      email_code:
+        needsSecondFactor.value && secondFactorMethod.value === 'email' ? emailCode : undefined,
     })
     await afterAuth()
   } catch (err) {
@@ -368,7 +371,9 @@ onBeforeUnmount(clearTimers)
           <h1 class="truncate text-xl font-bold">{{ info.site_name || 'PanLite' }}</h1>
           <p class="text-xs text-base-content/60">
             {{ activeTab === 'forgot' ? '通过邮箱验证码找回密码' : '请登录以继续使用' }}
-            <span v-if="activeTab !== 'forgot' && info.version" class="ml-1">v{{ info.version }}</span>
+            <span v-if="activeTab !== 'forgot' && info.version" class="ml-1"
+              >v{{ info.version }}</span
+            >
           </p>
         </div>
       </div>
@@ -524,7 +529,13 @@ onBeforeUnmount(clearTimers)
                 @click="handleSendLoginEmailCode"
               >
                 <span v-if="loginCodeSending" class="loading loading-spinner loading-xs"></span>
-                {{ loginCodeCooldown > 0 ? `${loginCodeCooldown}s` : loginCodeSent ? '重新发送' : '发送验证码' }}
+                {{
+                  loginCodeCooldown > 0
+                    ? `${loginCodeCooldown}s`
+                    : loginCodeSent
+                      ? '重新发送'
+                      : '发送验证码'
+                }}
               </button>
             </div>
             <p class="text-xs text-base-content/60">
@@ -591,7 +602,13 @@ onBeforeUnmount(clearTimers)
               @click="handleSendForgotCode"
             >
               <span v-if="forgotSending" class="loading loading-spinner loading-xs"></span>
-              {{ forgotCooldown > 0 ? `${forgotCooldown}s` : forgotCodeSent ? '重新发送' : '发送验证码' }}
+              {{
+                forgotCooldown > 0
+                  ? `${forgotCooldown}s`
+                  : forgotCodeSent
+                    ? '重新发送'
+                    : '发送验证码'
+              }}
             </button>
           </div>
         </div>
@@ -752,6 +769,25 @@ onBeforeUnmount(clearTimers)
       <p class="text-center text-xs text-base-content/50">
         {{ registrationAllowed ? '登录即表示你同意遵守站点使用规范' : registerModeLabel }}
       </p>
+
+      <div
+        class="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 border-t border-base-200 pt-3 text-xs text-base-content/60"
+      >
+        <RouterLink to="/about" class="link link-hover inline-flex items-center gap-1">
+          <Icon name="info" :size="14" />
+          关于我们
+        </RouterLink>
+        <a
+          :href="PROJECT_REPO_URL"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="link link-hover inline-flex items-center gap-1"
+        >
+          <Icon name="code" :size="14" />
+          开源项目
+          <Icon name="external" :size="12" />
+        </a>
+      </div>
     </div>
   </div>
 </template>

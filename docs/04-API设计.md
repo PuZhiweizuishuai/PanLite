@@ -81,12 +81,22 @@ HTTP 配合：400 参数 / 401 认证 / 403 权限 / 404 不存在 / 409 冲突 
 | GET | /files/:id/preview-url | 预览链接（图片/音视频/PDF 原生用） |
 | GET | /files/:id/content | 文本内容（文本/代码/MD 交 Vditor 渲染） |
 | PUT | /files/:id/content | 在线编辑保存文本 / 代码 / Markdown 内容 `{content}` → 更新后的文件 DTO |
+| GET | /files/:id/archive | 压缩包目录列表 `?path=`（ZIP / TAR / TAR.GZ / TGZ） |
+| GET | /files/:id/archive/content | 压缩包内文本 / 代码 / Markdown 原文 `?path=`（≤2MB） |
+| GET | /files/:id/archive/entry | 压缩包内单文件字节流 `?path=&inline=1`（单条提取下载 / 安全类型内联预览） |
+| POST | /files/:id/extract | 在线解压 `{target_parent_id, target_name}` → 新建文件夹与解压统计 |
 | GET | /files/thumbnails | 批量获取有缩略图文件的签名缩略图地址（`ids=1,2,...`，最多 200） |
 | POST | /files/zip | 批量打包 {ids} → 流式/任务 |
 | POST | /files/:id/tags | 设置标签 {tag_ids} |
 
 > **缩略图端点（2026-12-30）**：`GET /files/thumbnails?ids=` 仅返回当前用户存在 `thumbnail_key` 的文件（`{items:[{file_id,url,expires_at}]}`，隐私未解锁节点跳过）；签名访问 `GET /api/v1/thumbnail/:id?uid=&exp=&sig=[&ptoken=]`（公开路由，HMAC payload `thumb:userID:fileID:exp`，10 分钟有效，`Content-Type: image/jpeg`、`nosniff`、`Referrer-Policy: no-referrer`、`Cache-Control: private, max-age=600`）。文件 DTO 新增 `has_thumbnail`（bool，图片与视频通用）、`thumbnail_status`（`""/pending/ready/failed`）、`thumbnail_kind`（`image/video/""`，视频为后续封面预留）。系统设置 `GET|PUT /admin/settings` 新增 `thumbnail_enabled`（默认 false）；任务中心类型支持 `thumbnail`。详见 [10-缩略图与视频封面扩展](./10-缩略图与视频封面扩展.md)。
 
+> **压缩包在线预览与解压（2026-12-31，`service/file_archive.go`、`handler/archive.go`）**：
+> - `GET /files/:id/archive?path=`：返回 `{ file_id, name, format, path, entries, total, total_entries, total_dirs, total_size, compressed_size, skipped, truncated }`；`entries[] = { name, path, is_dir, size, compressed_size, modified_at, preview_kind }`（当前目录直接子项，目录优先、按名称排序；压缩包未显式记录目录时自动补齐隐式目录；`preview_kind` 复用预览分类，压缩包内嵌套压缩包记为 `none`）；`path` 缺省为根目录，含 `..` / 绝对路径返回 `90001`、不存在返回 `30001`、指向文件返回 `90001`；最多解析 5000 个节点，超出置 `truncated=true`；`skipped` 为被忽略的不安全路径 / 非常规条目数。`preview-url` 对受支持压缩包返回 `kind=archive, supported=true, mode=archive`（不返回内容 URL）；挂载空间 `preview-url` 仍返回 `kind=none`。
+> - `GET /files/:id/archive/content?path=`：仅文本 / 代码 / Markdown，≤2MB、合法 UTF-8 且无 NUL，返回 `{ file_id, archive_path, name, kind, extension, language, mime_type, size, content }`，否则 `30005`。
+> - `GET /files/:id/archive/entry?path=[&inline=1]`：输出原始字节；`inline=1` 仅允许图片（不含 SVG）/ 音视频 / PDF（`Content-Disposition: inline`、白名单 `Content-Type`），其余返回 `30005`；不带 `inline` 按附件下载（RFC5987 文件名）；统一 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Cache-Control: private`；ZIP 支持本地 `*os.File` 随机读，非可寻址驱动先缓存到 `{upload.temp_dir}/archives`；TAR 按流扫描。隐私子树沿用 `privacyChecker` 门禁与 `X-Privacy-Token`。
+> - `POST /files/:id/extract`：body `{ target_parent_id, target_name? }`；在目标目录下新建文件夹（默认名为压缩包去后缀名，同名自动追加 `(1)` 不覆盖），保留压缩包内目录结构并写入同一存储策略（复用同哈希对象 / 秒传，事务内校验并扣减配额，失败清理无引用新对象）；顶层只有一个非空文件夹时自动去除该层（`root_stripped` 返回该名称）；校验单文件上限、压缩包条目数 ≤5000、解压后总大小 ≤2GB，超限返回 `30005`；跳过 Zip Slip（`..` / 绝对路径 / 盘符 / 控制字符）与非普通文件（符号链接等），`skipped` 返回跳过数；图片按系统缩略图开关登记 `pending` 并异步生成；返回 `{ folder, extracted_files, extracted_dirs, skipped, total_bytes, root_stripped? }`；写审计 `file.extract`；需要 `file:write` 权限，隐私子树校验归档节点与目标父目录，挂载空间不提供该接口。
+>
 > **M2 已实现（2026-12-29）**：
 > - `GET /files`：query `parent_id`（缺省 0 = 根）、`kind`（dir/file）、`keyword`（名称/备注模糊）、`sort`（`name` / `size` / `created_at` / `updated_at` / `last_accessed_at`，默认按名称、目录优先）、`order`（`asc` / `desc`）、`page`、`page_size`（默认 50，上限 200）；返回 `{ items, total, page, page_size, total_pages, parent, breadcrumbs }`，`parent` 为当前目录节点（根为 `null`），`breadcrumbs` 为从根到当前目录的路径数组。
 > - `GET /files/tree?parent_id=`：懒加载子文件夹，返回 `{ items }`（仅 `dir`）。

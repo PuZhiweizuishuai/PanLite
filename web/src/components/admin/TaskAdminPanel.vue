@@ -22,6 +22,7 @@ const taskTypes = [
   { value: 'migrate', label: '存储迁移' },
   { value: 'recompute_quota', label: '配额重算' },
   { value: 'thumbnail', label: '缩略图生成' },
+  { value: 'purge_history', label: '历史数据清理' },
 ]
 
 const statusMeta = {

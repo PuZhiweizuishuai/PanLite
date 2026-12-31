@@ -44,6 +44,7 @@ type Services struct {
 	WebDAV   *WebDAVService
 	Storages *StorageService
 	Tasks    *task.Pool
+	History  *HistoryService
 	Chat     *ChatService
 }
 
@@ -120,6 +121,7 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger) (*Services, error
 	noteSvc.SetResourceSigner(signer)
 	// 即时聊天（M8 文本 + 文件消息；WebSocket hub 随服务生命周期管理）
 	chatSvc := NewChatService(cfg, store, settingsSvc, fileSvc, signer, rbac, logger)
+	historySvc := NewHistoryService(store, logger)
 	pool := task.NewPool(store, logger, cfg.Task.Workers)
 	fileSvc.SetTaskPool(pool)
 	pool.Handle(model.TaskTypeZip, fileSvc.handleZipTask)
@@ -127,6 +129,7 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger) (*Services, error
 	pool.Handle(model.TaskTypeCleanUploads, uploadSvc.handleCleanUploadsTask)
 	pool.Handle(model.TaskTypeRecomputeQuota, fileSvc.handleRecomputeQuotaTask)
 	pool.Handle(model.TaskTypeThumbnail, fileSvc.handleThumbnailTask)
+	pool.Handle(model.TaskTypePurgeHistory, historySvc.HandlePurgeHistoryTask)
 
 	return &Services{
 		Config:      cfg,
@@ -150,6 +153,7 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger) (*Services, error
 		Privacy:     privacySvc,
 		Storages:    storageSvc,
 		Tasks:       pool,
+		History:     historySvc,
 		Chat:        chatSvc,
 	}, nil
 }

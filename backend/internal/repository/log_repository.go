@@ -31,6 +31,39 @@ func (r *LogRepository) CreateAuditLog(ctx context.Context, log *model.AuditLog)
 	return r.db.WithContext(ctx).Create(log).Error
 }
 
+// DeleteAuditLogsBefore 分批删除 created_at 早于 cutoff 的审计日志，返回删除总数。
+// 采用「按 id 分批选取 + IN 删除」以兼容 SQLite / MySQL / PostgreSQL（避免 DELETE ... LIMIT 方言差异），
+// 避免单条大 DELETE 长时间持有写锁、影响 SQLite 单连接下的其他写入。
+func (r *LogRepository) DeleteAuditLogsBefore(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	if batchSize <= 0 {
+		batchSize = 1000
+	}
+	var total int64
+	for {
+		var ids []uint64
+		if err := r.db.WithContext(ctx).Model(&model.AuditLog{}).
+			Where("created_at < ?", cutoff).
+			Order("id ASC").Limit(batchSize).
+			Pluck("id", &ids).Error; err != nil {
+			return total, err
+		}
+		if len(ids) == 0 {
+			return total, nil
+		}
+		res := r.db.WithContext(ctx).Where("id IN ?", ids).Delete(&model.AuditLog{})
+		if res.Error != nil {
+			return total, res.Error
+		}
+		total += res.RowsAffected
+		if len(ids) < batchSize {
+			return total, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+	}
+}
+
 // AuditLogFilter 是审计日志查询条件（全部可选；时间两端均包含）。
 type AuditLogFilter struct {
 	UserID       uint64

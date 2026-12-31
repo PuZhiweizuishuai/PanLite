@@ -376,6 +376,12 @@ function handlePreviewSaved(updated) {
   if (previewImages.value?.length) previewImages.value = previewImages.value.map(mergeItem)
 }
 
+/** 压缩包在线解压完成：刷新当前目录并让侧栏文件夹树感知新目录。 */
+function handlePreviewExtracted() {
+  folderTree.invalidate()
+  load(true)
+}
+
 async function handleDownload(file) {
   if (!file || file.kind !== 'file') return
   try {
@@ -1398,6 +1404,7 @@ onBeforeUnmount(() => {
       @navigate="handlePreviewNavigate"
       @download="handleDownload"
       @saved="handlePreviewSaved"
+      @extracted="handlePreviewExtracted"
     />
   </div>
 </template>

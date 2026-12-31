@@ -415,7 +415,8 @@ func toAuditLogDTOs(ctx context.Context, store *repository.Store, items []model.
 func isValidTaskType(t string) bool {
 	switch t {
 	case model.TaskTypeZip, model.TaskTypePurgeTrash, model.TaskTypeCleanUploads,
-		model.TaskTypeMigrate, model.TaskTypeRecomputeQuota, model.TaskTypeThumbnail:
+		model.TaskTypeMigrate, model.TaskTypeRecomputeQuota, model.TaskTypeThumbnail,
+		model.TaskTypePurgeHistory:
 		return true
 	default:
 		return false

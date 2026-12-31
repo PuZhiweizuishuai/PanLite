@@ -29,6 +29,19 @@ const routes = [
     ],
   },
   {
+    // 关于我们：公开页面，登录 / 注册页底部入口可直达，已登录用户同样可访问
+    path: '/about',
+    component: () => import('@/layouts/BlankLayout.vue'),
+    children: [
+      {
+        path: '',
+        name: 'about',
+        component: () => import('@/views/AboutView.vue'),
+        meta: { title: '关于我们' },
+      },
+    ],
+  },
+  {
     path: '/',
     component: () => import('@/layouts/MainLayout.vue'),
     redirect: '/files',

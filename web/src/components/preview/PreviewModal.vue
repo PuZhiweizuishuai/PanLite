@@ -2,10 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getThumbnailUrls } from '@/api/files'
 import PreviewRouter from '@/components/preview/PreviewRouter.vue'
+import ArchiveExtractDialog from '@/components/preview/ArchiveExtractDialog.vue'
 import FileIcon from '@/components/common/FileIcon.vue'
 import Icon from '@/components/common/Icon.vue'
 import { useToastStore } from '@/stores/toast'
-import { isPreviewImage } from '@/utils/fileType'
+import { isPreviewImage, previewKindFor } from '@/utils/fileType'
 import { formatBytes } from '@/utils/format'
 
 /**
@@ -24,7 +25,7 @@ const props = defineProps({
   allowEdit: { type: Boolean, default: true },
 })
 
-const emit = defineEmits(['close', 'navigate', 'download', 'saved'])
+const emit = defineEmits(['close', 'navigate', 'download', 'saved', 'extracted'])
 
 const toast = useToastStore()
 const routerRef = ref(null)
@@ -35,9 +36,32 @@ const canEdit = computed(
   () => props.allowEdit && !isImage.value && Boolean(previewState.value.editable),
 )
 
+// ---------- 压缩包在线解压 ----------
+const extractOpen = ref(false)
+const isArchive = computed(() => Boolean(props.file) && previewKindFor(props.file) === 'archive')
+
+function openExtract() {
+  if (!props.allowEdit || isMount.value || !isArchive.value) return
+  if (extractOpen.value) return
+  extractOpen.value = true
+}
+
+function onExtractDone(result) {
+  extractOpen.value = false
+  if (!result) return
+  const folderName = result.folder?.name || '新文件夹'
+  const files = Number(result.extracted_files || 0)
+  let message = `已解压到「${folderName}」（${files} 个文件）`
+  if (result.root_stripped) message += '，已自动去除压缩包顶层文件夹'
+  if (Number(result.skipped || 0) > 0) message += `，已忽略 ${result.skipped} 个不安全条目`
+  toast.success(message)
+  emit('extracted', result)
+}
+
 function resetEditState() {
   editing.value = false
   savingEdit.value = false
+  extractOpen.value = false
   previewState.value = { kind: 'none', editable: false }
 }
 
@@ -401,6 +425,18 @@ onBeforeUnmount(() => {
                 </button>
               </template>
               <button
+                v-else-if="isArchive && allowEdit && !isMount"
+                class="btn btn-primary btn-sm cursor-pointer gap-1"
+                type="button"
+                title="解压到网盘"
+                aria-label="解压"
+                :disabled="savingEdit"
+                @click="openExtract"
+              >
+                <Icon name="archive" :size="16" />
+                <span class="hidden sm:inline">解压</span>
+              </button>
+              <button
                 v-else-if="canEdit"
                 class="btn btn-ghost btn-sm cursor-pointer gap-1"
                 type="button"
@@ -431,18 +467,17 @@ onBeforeUnmount(() => {
                 <Icon name="x-mark" :size="18" />
               </button>
             </div>
-            <div
-              class="flex min-h-0 flex-1 flex-col bg-base-200 p-3"
-              :class="editing ? 'overflow-hidden' : 'overflow-auto'"
-            >
+            <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-base-200 p-3">
               <PreviewRouter
                 ref="routerRef"
                 :file="file"
                 :policy-id="policyId"
                 :editing="editing"
+                :allow-extract="allowEdit && !isMount"
                 @download="emit('download', $event)"
                 @open-full="requestClose"
                 @state="onPreviewState"
+                @extract="openExtract"
               />
             </div>
           </div>
@@ -450,6 +485,12 @@ onBeforeUnmount(() => {
       </div>
     </Transition>
   </Teleport>
+  <ArchiveExtractDialog
+    :open="extractOpen"
+    :file="file"
+    @cancel="extractOpen = false"
+    @done="onExtractDone"
+  />
 </template>
 
 <style scoped>

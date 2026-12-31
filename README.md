@@ -10,7 +10,7 @@
 
 * **M0・基础设施 ✅ 已完成**：Go 1.25 + Gin + Viper + GORM（纯 Go SQLite，可切 MySQL/PostgreSQL）+ golang-migrate 自动迁移 + slog + 统一响应 / 错误码 + `/healthz`；Vite + Vue 3 + JavaScript + Pinia + Router + Tailwind CSS 4 + DaisyUI 5 前端脚手架；Vditor 资源自托管；前端 embed 单二进制；Makefile / CI / Docker 骨架。
 
-* **M1\~M5 ✅ 已完成**：账户与 RBAC / 配额、文件管理（上传 / 下载 / 回收站 / 标签 / 搜索 / 预览）、分享与便签、隐私空间访问门禁、全局 / 个人多存储（本地 / S3 / OpenList）；详见 [docs/09-路线图与参考项目.md](./docs/09-路线图与参考项目.md)。M6 及之后待开发。
+* **M1\~M5 ✅ 已完成**：账户与 RBAC / 配额、文件管理（上传 / 下载 / 回收站 / 标签 / 搜索 / 预览）、分享与便签、隐私空间访问门禁、全局 / 个人多存储（本地 / S3 / OpenList）；详见 [docs/09 - 路线图与参考项目.md](./docs/09-路线图与参考项目.md)。M6 及之后待开发。
 
 ## 目录结构
 
@@ -77,31 +77,19 @@ python build.py --clean                         # 先清空 dist/ 再构建
 
 `-t/--target` 可选值为 `windows-x64`、`linux-x64`、`linux-arm64`、`all`（默认全部），可重复指定或用逗号分隔。仅构建部分平台时，`SHA256SUMS` 与 `BUILD-INFO.json` 会保留 `dist/` 中同版本其他平台已有记录，并更新所选平台的校验和。
 
-> 前端构建产物输出到 
->
+> 前端构建产物输出到
 > `backend/web/dist`
->
-> ，被 
->
+> ，被
 > `backend/web/embed.go`
->
->  通过 
->
+> 通过
 > `embed.FS`
->
->  内嵌；因此首次 
->
+> 内嵌；因此首次
 > `go build`
->
->  / 
->
+> /
 > `go test`
->
->  前需先构建前端（CI 与 
->
+> 前需先构建前端（CI 与
 > `make build`
->
->  已按此顺序执行）。
+> 已按此顺序执行）。
 
 ### 配置
 

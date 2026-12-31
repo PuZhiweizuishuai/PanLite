@@ -240,6 +240,10 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger, webFS fs.FS) (*Se
 			files.GET("/:id/preview-url", RequirePermission(svcs.RBAC, "file", "read"), fileHandler.PreviewURL)
 			files.GET("/:id/content", RequirePermission(svcs.RBAC, "file", "read"), fileHandler.Content)
 			files.PUT("/:id/content", RequirePermission(svcs.RBAC, "file", "write"), fileHandler.UpdateContent)
+			files.GET("/:id/archive", RequirePermission(svcs.RBAC, "file", "read"), fileHandler.ArchiveList)
+			files.GET("/:id/archive/content", RequirePermission(svcs.RBAC, "file", "read"), fileHandler.ArchiveContent)
+			files.GET("/:id/archive/entry", RequirePermission(svcs.RBAC, "file", "read"), fileHandler.ArchiveEntry)
+			files.POST("/:id/extract", RequirePermission(svcs.RBAC, "file", "write"), fileHandler.ArchiveExtract)
 			files.POST("/:id/tags", RequirePermission(svcs.RBAC, "file", "write"), tagHandler.SetFileTags)
 		}
 

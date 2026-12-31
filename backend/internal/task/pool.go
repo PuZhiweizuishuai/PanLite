@@ -21,17 +21,28 @@ import (
 type Handler func(ctx context.Context, payload json.RawMessage) (any, error)
 
 const (
-	defaultPollInterval     = time.Second
-	defaultScheduleInterval = 10 * time.Minute
-	defaultStaleAfter       = 30 * time.Minute
-	defaultMaxAttempts      = 3
-	defaultTaskTimeout      = 2 * time.Hour
-	defaultBackoffBase      = 5 * time.Second
-	maxBackoff              = 10 * time.Minute
+	defaultPollInterval         = time.Second
+	defaultScheduleInterval     = 10 * time.Minute
+	defaultHistoryPurgeInterval = 24 * time.Hour
+	defaultStaleAfter           = 30 * time.Minute
+	defaultMaxAttempts          = 3
+	defaultTaskTimeout          = 2 * time.Hour
+	defaultBackoffBase          = 5 * time.Second
+	maxBackoff                  = 10 * time.Minute
 )
 
 // 周期调度任务：每次调度确保存在一个 pending 实例（若已有 pending/running 则跳过）。
-var periodicTypes = []string{model.TaskTypePurgeTrash, model.TaskTypeCleanUploads}
+// purge_history 每天执行一次（启动时立即执行），避免每 10 分钟产生一条清理任务记录。
+var periodicTypes = []string{
+	model.TaskTypePurgeTrash,
+	model.TaskTypeCleanUploads,
+	model.TaskTypePurgeHistory,
+}
+
+// periodicIntervals 为个别周期任务指定独立调度间隔；未列出的类型按 scheduleInterval 调度。
+var periodicIntervals = map[string]time.Duration{
+	model.TaskTypePurgeHistory: defaultHistoryPurgeInterval,
+}
 
 // Pool 是后台任务工作池。
 type Pool struct {
@@ -44,6 +55,8 @@ type Pool struct {
 	scheduleInterval time.Duration
 	staleAfter       time.Duration
 	periodic         []string
+	periodicEvery    map[string]time.Duration
+	lastScheduled    map[string]time.Time
 	taskTimeout      time.Duration
 
 	mu       sync.RWMutex
@@ -72,6 +85,8 @@ func NewPool(store *repository.Store, logger *slog.Logger, workers int) *Pool {
 		scheduleInterval: defaultScheduleInterval,
 		staleAfter:       defaultStaleAfter,
 		periodic:         append([]string(nil), periodicTypes...),
+		periodicEvery:    copyPeriodicIntervals(),
+		lastScheduled:    map[string]time.Time{},
 		taskTimeout:      defaultTaskTimeout,
 		handlers:         map[string]Handler{},
 		wake:             make(chan struct{}, 1),
@@ -116,6 +131,7 @@ func (p *Pool) SetIntervals(poll, schedule, staleAfter time.Duration) {
 // SetPeriodicTypes 覆盖周期调度任务类型（测试用；传空切片可关闭周期调度）。
 func (p *Pool) SetPeriodicTypes(types ...string) {
 	p.periodic = append([]string(nil), types...)
+	p.lastScheduled = map[string]time.Time{}
 }
 
 // Enqueue 写入一条待执行任务并唤醒本进程 worker。
@@ -238,9 +254,17 @@ func (p *Pool) workerLoop(ctx context.Context, idx int) {
 	}
 }
 
+func copyPeriodicIntervals() map[string]time.Duration {
+	out := make(map[string]time.Duration, len(periodicIntervals))
+	for k, v := range periodicIntervals {
+		out[k] = v
+	}
+	return out
+}
+
 func (p *Pool) schedulerLoop(ctx context.Context) {
 	defer p.wg.Done()
-	p.runScheduled(ctx)
+	p.runScheduled(ctx, time.Now())
 	ticker := time.NewTicker(p.scheduleInterval)
 	defer ticker.Stop()
 	for {
@@ -248,16 +272,23 @@ func (p *Pool) schedulerLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			p.runScheduled(ctx)
+			p.runScheduled(ctx, time.Now())
 		}
 	}
 }
 
-func (p *Pool) runScheduled(ctx context.Context) {
+func (p *Pool) runScheduled(ctx context.Context, now time.Time) {
 	for _, taskType := range p.periodic {
+		if every := p.periodicEvery[taskType]; every > 0 {
+			if last, ok := p.lastScheduled[taskType]; ok && now.Sub(last) < every {
+				continue
+			}
+		}
 		if _, err := p.EnqueueScheduled(ctx, taskType); err != nil {
 			p.logger.Warn("周期任务入队失败", "type", taskType, "error", err)
+			continue
 		}
+		p.lastScheduled[taskType] = now
 	}
 }
 

@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { getFileContent, getPreviewUrl, updateFileContent } from '@/api/files'
 import { getMountContent, getMountPreviewUrl, saveMountContent } from '@/api/storage'
 import ImagePreview from '@/components/preview/ImagePreview.vue'
+import ArchivePreview from '@/components/preview/ArchivePreview.vue'
 import MarkdownView from '@/components/preview/MarkdownView.vue'
 import TextFileEditor from '@/components/preview/TextFileEditor.vue'
 import Icon from '@/components/common/Icon.vue'
@@ -33,6 +34,8 @@ const props = defineProps({
   listOpen: { type: Boolean, default: false },
   /** 是否处于文本在线编辑模式（仅文本 / 代码 / Markdown 且原文加载完成后生效）。 */
   editing: { type: Boolean, default: false },
+  /** 压缩包预览是否允许展示解压入口（只读 / 挂载空间场景为 false）。 */
+  allowExtract: { type: Boolean, default: false },
 })
 
 const emit = defineEmits([
@@ -44,6 +47,7 @@ const emit = defineEmits([
   'toggle-list',
   'select',
   'state',
+  'extract',
 ])
 
 const loading = ref(false)
@@ -244,8 +248,16 @@ watch(
     </div>
 
     <template v-else-if="meta">
+      <ArchivePreview
+        v-if="previewKind === 'archive' && !isMount"
+        :file="file"
+        :compact="compact"
+        :allow-extract="allowExtract"
+        @extract="emit('extract')"
+      />
+
       <ImagePreview
-        v-if="previewKind === 'image' && meta.url"
+        v-else-if="previewKind === 'image' && meta.url"
         :src="meta.url"
         :name="meta.name || file.name"
         :compact="compact"
@@ -294,8 +306,8 @@ watch(
 
       <div
         v-else-if="(previewKind === 'markdown' || previewKind === 'text') && contentData"
-        class="min-h-0 flex-1 rounded-box border border-base-300 bg-base-100"
-        :class="editing ? 'flex flex-col overflow-hidden' : 'overflow-auto'"
+        class="min-h-0 rounded-box border border-base-300 bg-base-100"
+        :class="compact ? 'overflow-hidden' : 'flex flex-1 flex-col overflow-hidden'"
       >
         <TextFileEditor
           v-if="editing"
@@ -309,11 +321,15 @@ watch(
         <template v-else>
           <div
             v-if="previewKind === 'text' && !compact"
-            class="border-b border-base-200 px-3 py-1.5 text-xs text-base-content/50"
+            class="shrink-0 border-b border-base-200 px-3 py-1.5 text-xs text-base-content/50"
           >
             {{ contentData.language }} · {{ meta.name }}
           </div>
-          <div class="p-3" :class="compact ? 'max-h-64 overflow-hidden' : ''">
+          <!-- 只读预览仅保留此唯一滚动容器；MarkdownView 内部 Vditor 不再产生独立滚动条 -->
+          <div
+            class="min-h-0"
+            :class="compact ? 'max-h-64 overflow-hidden p-3' : 'flex-1 overflow-auto p-3'"
+          >
             <MarkdownView
               :content="contentData.content"
               :format="previewKind === 'markdown' ? 'markdown' : 'code'"
@@ -322,7 +338,7 @@ watch(
           </div>
           <div
             v-if="compact && previewKind === 'markdown'"
-            class="border-t border-base-200 p-2 text-center"
+            class="shrink-0 border-t border-base-200 p-2 text-center"
           >
             <button class="btn btn-ghost btn-xs gap-1" type="button" @click="emit('open-full')">
               <Icon name="external" :size="13" />

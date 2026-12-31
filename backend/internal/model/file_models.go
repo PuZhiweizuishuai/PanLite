@@ -30,7 +30,8 @@ const (
 	TaskStatusFailed  = "failed"
 )
 
-// 后台任务类型（tasks.type，docs/03 §3.12；新增 thumbnail 异步生成缩略图）。
+// 后台任务类型（tasks.type，docs/03 §3.12；新增 thumbnail 异步生成缩略图，
+// purge_history 按保留期清理审计日志与已结束任务记录）。
 const (
 	TaskTypeZip            = "zip"
 	TaskTypePurgeTrash     = "purge_trash"
@@ -38,6 +39,7 @@ const (
 	TaskTypeMigrate        = "migrate"
 	TaskTypeRecomputeQuota = "recompute_quota"
 	TaskTypeThumbnail      = "thumbnail"
+	TaskTypePurgeHistory   = "purge_history"
 )
 
 // 文件缩略图 / 封面状态（files.thumbnail_status）。

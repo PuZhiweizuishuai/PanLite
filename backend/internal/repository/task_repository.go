@@ -173,6 +173,40 @@ func (r *TaskRepository) HasActiveOfType(ctx context.Context, taskType string) (
 	return count > 0, nil
 }
 
+// DeleteFinishedBefore 分批删除 updated_at 早于 cutoff 的已结束（done / failed）任务记录，返回删除总数。
+// 仅清理终态任务，保留 pending / running，避免误删仍在排队或执行中的任务；
+// 以 updated_at 判定终态任务的实际结束时间，长时间运行的任务不会因创建时间较早而被提前清理。
+func (r *TaskRepository) DeleteFinishedBefore(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	if batchSize <= 0 {
+		batchSize = 1000
+	}
+	var total int64
+	for {
+		var ids []uint64
+		if err := r.db.WithContext(ctx).Model(&model.Task{}).
+			Where("status IN ? AND updated_at < ?",
+				[]string{model.TaskStatusDone, model.TaskStatusFailed}, cutoff).
+			Order("id ASC").Limit(batchSize).
+			Pluck("id", &ids).Error; err != nil {
+			return total, err
+		}
+		if len(ids) == 0 {
+			return total, nil
+		}
+		res := r.db.WithContext(ctx).Where("id IN ?", ids).Delete(&model.Task{})
+		if res.Error != nil {
+			return total, res.Error
+		}
+		total += res.RowsAffected
+		if len(ids) < batchSize {
+			return total, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+	}
+}
+
 // TaskListFilter 是任务中心查询条件。
 type TaskListFilter struct {
 	Type     string

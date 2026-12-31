@@ -1,9 +1,5 @@
 import http, { getAccessToken } from '@/api/http'
-import {
-  clearPrivacySession,
-  getActivePrivacyToken,
-  renewPrivacySession,
-} from '@/api/privacyToken'
+import { clearPrivacySession, getActivePrivacyToken, renewPrivacySession } from '@/api/privacyToken'
 
 /**
  * 文件 / 文件夹 / 回收站 / 上传 / 预览接口封装（docs/04 §3.3、§3.4、§3.6）。
@@ -84,6 +80,38 @@ export function updateFileContent(id, content) {
 
 export function setFileTags(id, tagIds) {
   return http.post(`/files/${id}/tags`, { tag_ids: tagIds })
+}
+
+// ---------- 压缩包在线预览与解压 ----------
+
+/** 列出压缩包内指定目录（path 为空表示根目录）的子项与整包统计。 */
+export function getArchiveList(id, path = '') {
+  return http.get(`/files/${id}/archive`, { params: cleanParams({ path }) })
+}
+
+/** 读取压缩包内文本 / 代码 / Markdown 文件原文（≤2MB）。 */
+export function getArchiveContent(id, path) {
+  return http.get(`/files/${id}/archive/content`, { params: { path } })
+}
+
+/** 读取压缩包内单个文件字节流（带鉴权与隐私令牌）；inline=true 用于图片 / 音视频 / PDF 在线查看。 */
+export async function fetchArchiveEntryBlob(id, path, { inline = false } = {}) {
+  const query = new URLSearchParams({ path })
+  if (inline) query.set('inline', '1')
+  const res = await authFetch(`/api/v1/files/${id}/archive/entry?${query.toString()}`)
+  if (!res.ok) throw await readFetchError(res, `读取压缩包内文件失败（HTTP ${res.status}）`)
+  return res.blob()
+}
+
+/** 下载压缩包内单个条目（提取该文件到本地）。 */
+export async function downloadArchiveEntry(id, entry) {
+  const blob = await fetchArchiveEntryBlob(id, entry.path)
+  triggerBlobDownload(blob, entry.name)
+}
+
+/** 在线解压压缩包：在目标父目录下新建文件夹（留空名称默认与压缩包同名），返回解压结果与新建文件夹。 */
+export function extractArchive(id, payload) {
+  return http.post(`/files/${id}/extract`, payload)
 }
 
 // ---------- 回收站 ----------

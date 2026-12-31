@@ -66,6 +66,17 @@ const ARCHIVE_EXTS = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'tgz
 const DOC_EXTS = new Set(['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'wps', 'rtf', 'odt'])
 const SHEET_EXTS = new Set(['xls', 'xlsx', 'csv'])
 
+/** 是否支持在线预览 / 解压的压缩包格式（与后端 archiveFormatFor 保持一致：ZIP、TAR、TAR.GZ / TGZ）。 */
+export function isArchiveName(name = '') {
+  const lower = String(name).toLowerCase()
+  return (
+    lower.endsWith('.zip') ||
+    lower.endsWith('.tar') ||
+    lower.endsWith('.tar.gz') ||
+    lower.endsWith('.tgz')
+  )
+}
+
 /** 取扩展名（小写，无点）。 */
 export function extOf(name = '') {
   const base = String(name).split('/').pop() || ''
@@ -74,13 +85,14 @@ export function extOf(name = '') {
   return base.slice(dot + 1).toLowerCase()
 }
 
-/** 后端 / 前端统一的预览类型：image | video | audio | pdf | text | markdown | none。 */
+/** 后端 / 前端统一的预览类型：image | video | audio | pdf | text | markdown | archive | none。 */
 export function previewKindFor(file = {}) {
   const name = file.name || ''
   const ext = extOf(name)
   const mime = String(file.mime_type || '').toLowerCase()
   if (file.kind === 'dir') return 'none'
   if (ext === 'svg' || mime === 'image/svg+xml') return 'none'
+  if (isArchiveName(name)) return 'archive'
   if (ext === 'md' || ext === 'markdown') return 'markdown'
   if (ext === 'pdf') return 'pdf'
   if (IMAGE_EXTS.has(ext)) return 'image'
@@ -127,6 +139,7 @@ export function fileVisual(file = {}) {
   if (kind === 'pdf') return { icon: 'pdf', color: 'text-error', label: 'PDF' }
   if (kind === 'markdown') return { icon: 'markdown', color: 'text-info', label: 'Markdown' }
   if (kind === 'text') return { icon: 'code', color: 'text-info', label: '文本 / 代码' }
+  if (kind === 'archive') return { icon: 'archive', color: 'text-warning', label: '压缩包' }
   if (ARCHIVE_EXTS.has(ext)) return { icon: 'archive', color: 'text-warning', label: '压缩包' }
   if (SHEET_EXTS.has(ext)) return { icon: 'table', color: 'text-success', label: '表格' }
   if (DOC_EXTS.has(ext)) return { icon: 'document', color: 'text-primary', label: '文档' }

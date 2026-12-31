@@ -517,6 +517,10 @@ func (s *StorageService) MountPreviewURL(ctx context.Context, userID, policyID u
 	name := path.Base(rel)
 	mime := mountFileMime(name)
 	kind := PreviewKindFor(name, mime)
+	if kind == PreviewKindArchive {
+		// 挂载空间暂不支持压缩包在线预览 / 解压，提示下载后查看
+		kind = PreviewKindNone
+	}
 	dto := &MountPreviewDTO{
 		PolicyID: policyID, Path: rel, Name: name, Kind: kind,
 		MimeType: mime, Size: info.Size, Mode: "none",

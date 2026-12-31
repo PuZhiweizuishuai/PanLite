@@ -81,12 +81,16 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.vditor-preview-host :deep(.vditor-reset) {
+/* 宿主元素在运行时会被 Vditor.preview 添加 .vditor-reset 类；用复合选择器覆盖其
+   height:100% / overflow:auto，让内容自然撑开、滚动统一交给外部预览容器。 */
+.vditor-preview-host.vditor-reset {
   max-width: none;
   min-height: 0;
+  height: auto;
   padding: 0;
+  overflow: visible;
   font-size: 14px;
-  background: transparent;
+  background-color: transparent;
   color: inherit;
 }
 </style>
