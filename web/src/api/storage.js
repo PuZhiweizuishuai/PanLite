@@ -122,3 +122,19 @@ export async function downloadMountFile(id, path, fallbackName = 'download') {
   const blob = await res.blob()
   triggerBlobDownload(blob, fallbackName)
 }
+
+/**
+ * 将挂载空间中的远端文件下载并保存到「全部文件」（支持 WebDAV / S3 / OpenList 挂载）。
+ * payload: { path: 远程文件相对路径, parent_id?: 目标文件夹 ID（0=根目录）, conflict?: rename|overwrite|skip }
+ */
+export function importMountFile(id, payload) {
+  return http.post(`/storages/${id}/import`, payload, { timeout: 0 })
+}
+
+/**
+ * 将「全部文件」中的文件上传到挂载空间指定目录（保持原文件名，不覆盖同名文件）。
+ * payload: { file_id: 文件 ID, path?: 目标目录相对路径（空串=挂载根目录） }
+ */
+export function exportMountFile(id, payload) {
+  return http.post(`/storages/${id}/export`, payload, { timeout: 0 })
+}

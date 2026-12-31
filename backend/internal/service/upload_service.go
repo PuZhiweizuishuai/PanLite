@@ -963,5 +963,24 @@ func (u *UploadService) handleCleanUploadsTask(ctx context.Context, _ json.RawMe
 			}
 		}
 	}
-	return map[string]any{"sessions": removedSessions, "zip_files": removedZips, "webdav_temp_files": removedWebDAVTemp}, nil
+	// 清理异常中断遗留的挂载空间导入临时文件（{temp_dir}/imports/imp-*.tmp，超过 24 小时才删除）
+	removedImports := 0
+	importsDir := filepath.Join(u.uploadTempRoot(), "imports")
+	if entries, err := os.ReadDir(importsDir); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".tmp") {
+				continue
+			}
+			info, infoErr := entry.Info()
+			if infoErr != nil {
+				continue
+			}
+			if now.Sub(info.ModTime()) > 24*time.Hour {
+				if os.Remove(filepath.Join(importsDir, entry.Name())) == nil {
+					removedImports++
+				}
+			}
+		}
+	}
+	return map[string]any{"sessions": removedSessions, "zip_files": removedZips, "webdav_temp_files": removedWebDAVTemp, "import_temp_files": removedImports}, nil
 }

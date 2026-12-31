@@ -16,6 +16,7 @@ import (
 	_ "panlite/internal/storage/local" // 注册本地存储驱动
 	_ "panlite/internal/storage/openlist"
 	_ "panlite/internal/storage/s3"
+	_ "panlite/internal/storage/webdav" // WebDAV 个人挂载驱动
 	"panlite/internal/task"
 )
 
@@ -114,6 +115,9 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger) (*Services, error
 	storageSvc.SetResourceSigner(signer)
 	tagSvc := NewTagService(store, logger)
 	uploadSvc := NewUploadService(cfg, store, fileSvc, logger)
+	// 挂载空间与「全部文件」双向传输（远端文件导入 VFS / 本机文件上传到挂载空间）
+	storageSvc.SetFileService(fileSvc)
+	storageSvc.SetUploadService(uploadSvc)
 	// 分享与便签
 	shareSvc := NewShareService(cfg, store, fileSvc, settingsSvc, logger)
 	shareSvc.SetResourceSigner(signer)

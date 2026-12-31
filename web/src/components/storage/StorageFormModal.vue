@@ -2,10 +2,11 @@
 import { computed, reactive, ref, watch } from 'vue'
 import Icon from '@/components/common/Icon.vue'
 import { createAdminStorage, createStorage, updateAdminStorage, updateStorage } from '@/api/storage'
+import { fetchSystemInfo } from '@/api/system'
 import { useToastStore } from '@/stores/toast'
 
 /**
- * 存储策略表单对话框：管理员全局策略（local / S3 / OpenList）与用户个人存储（S3 / OpenList）。
+ * 存储策略表单对话框：管理员全局策略（local / S3 / OpenList）与用户个人存储（S3 / OpenList / WebDAV）。
  * 编辑时密钥字段留空表示保留原值；后端返回的 config 已脱敏（密钥为空字符串）。
  */
 const props = defineProps({
@@ -32,6 +33,7 @@ const drivers = computed(() =>
     : [
         { value: 's3', label: 'S3 兼容对象存储（s3）' },
         { value: 'openlist', label: 'OpenList（openlist）' },
+        { value: 'webdav', label: 'WebDAV 服务（webdav）' },
       ],
 )
 
@@ -59,10 +61,29 @@ const form = reactive({
   username: '',
   password: '',
   mount_path: '',
+  // WebDAV 客户端标识（User-Agent，留空使用默认 Go-http-client/1.1;PanLite/{版本号}）
+  user_agent: '',
 })
+
+// 默认客户端标识与后端 DefaultUserAgent() 对齐：Go-http-client/1.1;PanLite/{version.Version}
+const serverVersion = ref('')
+const defaultWebdavUserAgent = computed(
+  () => `Go-http-client/1.1;PanLite/${serverVersion.value || '{版本号}'}`,
+)
+
+async function loadServerVersion() {
+  if (serverVersion.value) return
+  try {
+    const info = await fetchSystemInfo()
+    serverVersion.value = String(info?.version || '').trim()
+  } catch {
+    // 版本号获取失败不影响表单使用，占位保留 {版本号}
+  }
+}
 
 const transferModes = computed(() => {
   if (form.driver === 'local') return []
+  if (form.driver === 'webdav') return []
   if (form.driver === 's3') {
     return [
       { value: 'direct', label: 'direct（推荐：预签名直链）' },
@@ -102,6 +123,7 @@ function resetForm() {
   form.username = cfg.username || ''
   form.password = ''
   form.mount_path = cfg.mount_path || ''
+  form.user_agent = cfg.user_agent || ''
   error.value = ''
   saving.value = false
 }
@@ -109,7 +131,10 @@ function resetForm() {
 watch(
   () => props.open,
   (open) => {
-    if (open) resetForm()
+    if (open) {
+      resetForm()
+      loadServerVersion()
+    }
   },
   { immediate: true },
 )
@@ -134,6 +159,12 @@ function buildPayload() {
       config.username = form.username.trim()
       config.password = form.password
     }
+  } else if (form.driver === 'webdav') {
+    config.base_url = form.base_url.trim()
+    config.mount_path = form.mount_path.trim()
+    config.username = form.username.trim()
+    config.password = form.password
+    config.user_agent = form.user_agent.trim()
   }
   if (isGlobal.value) {
     const gb = Number(form.capacity_gb)
@@ -155,6 +186,8 @@ function buildPayload() {
   } else if (form.driver === 's3' && form.path_prefix.trim() && !isEdit.value) {
     payload.root_path = form.path_prefix.trim()
   } else if (form.driver === 'openlist' && form.mount_path.trim() && !isEdit.value) {
+    payload.root_path = form.mount_path.trim()
+  } else if (form.driver === 'webdav' && form.mount_path.trim() && !isEdit.value) {
     payload.root_path = form.mount_path.trim()
   }
   return payload
@@ -207,6 +240,24 @@ async function submit() {
         error.value = '请填写 OpenList 密码'
         return
       }
+    }
+  }
+  if (form.driver === 'webdav') {
+    if (!/^https?:\/\//i.test(form.base_url.trim())) {
+      error.value = 'WebDAV 地址必须以 http:// 或 https:// 开头（如 https://host/webdav）'
+      return
+    }
+    if (!form.username.trim()) {
+      error.value = '请填写 WebDAV 用户名'
+      return
+    }
+    if (!form.password && !isEdit.value) {
+      error.value = '请填写 WebDAV 密码（挂载 PanLite 时请使用设备专用密码）'
+      return
+    }
+    if (form.user_agent.trim().length > 255) {
+      error.value = 'WebDAV 客户端标识不能超过 255 个字符'
+      return
     }
   }
   saving.value = true
@@ -482,8 +533,72 @@ async function submit() {
           </div>
         </template>
 
+        <!-- WebDAV -->
+        <template v-else-if="form.driver === 'webdav'">
+          <div class="alert alert-info alert-soft py-2 text-xs leading-relaxed">
+            挂载任意标准 WebDAV 服务（可填写其他 PanLite 实例的
+            <span class="font-mono">https://host/webdav</span>）。认证使用 HTTP Basic：服务器为 PanLite
+            时，用户名填账号用户名或邮箱，密码填「个人设置 → WebDAV」创建的设备专用密码（不是登录密码）。
+          </div>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <label class="form-control w-full">
+              <span class="label-text mb-1 text-xs">WebDAV 服务地址（base_url）</span>
+              <input
+                v-model="form.base_url"
+                type="url"
+                class="input input-bordered input-sm w-full font-mono"
+                placeholder="https://host/webdav"
+              />
+            </label>
+            <label class="form-control w-full">
+              <span class="label-text mb-1 text-xs">挂载路径（mount_path，可选）</span>
+              <input
+                v-model="form.mount_path"
+                type="text"
+                class="input input-bordered input-sm w-full font-mono"
+                placeholder="/docs（留空 = base_url 根目录）"
+              />
+            </label>
+            <label class="form-control w-full">
+              <span class="label-text mb-1 text-xs">用户名</span>
+              <input
+                v-model="form.username"
+                type="text"
+                class="input input-bordered input-sm w-full"
+                autocomplete="off"
+                placeholder="WebDAV 用户名 / 邮箱"
+              />
+            </label>
+            <label class="form-control w-full">
+              <span class="label-text mb-1 text-xs">密码 / 设备专用密码</span>
+              <input
+                v-model="form.password"
+                type="password"
+                class="input input-bordered input-sm w-full"
+                autocomplete="new-password"
+                :placeholder="isEdit && policy?.has_secret ? '留空保留原密码' : 'WebDAV 密码或设备专用密码'"
+              />
+            </label>
+            <label class="form-control w-full sm:col-span-2">
+              <span class="label-text mb-1 text-xs">客户端标识（User-Agent，可选）</span>
+              <input
+                v-model="form.user_agent"
+                type="text"
+                class="input input-bordered input-sm w-full font-mono"
+                maxlength="255"
+                autocomplete="off"
+                :placeholder="`留空使用默认：${defaultWebdavUserAgent}`"
+              />
+              <span class="mt-1 text-[11px] leading-relaxed text-base-content/50">
+                部分 WebDAV 服务按客户端标识做白名单限制，可在此自定义（如 PanLite/1.0 或厂商指定标识）；留空默认发送
+                <span class="font-mono">{{ defaultWebdavUserAgent }}</span>（版本号为当前 PanLite 版本）。
+              </span>
+            </label>
+          </div>
+        </template>
+
         <div class="grid gap-3 sm:grid-cols-2">
-          <label v-if="form.driver !== 'local'" class="form-control w-full">
+          <label v-if="form.driver !== 'local' && form.driver !== 'webdav'" class="form-control w-full">
             <span class="label-text mb-1 text-xs">传输 / 下载模式</span>
             <select v-model="form.transfer_mode" class="select select-bordered select-sm w-full">
               <option value="">默认（跟随驱动推荐）</option>

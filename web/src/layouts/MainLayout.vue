@@ -64,21 +64,23 @@ const navItems = computed(() => [
 
 const sidebarTags = computed(() => tagsStore.items.slice(0, 8))
 
-// 挂载空间：用户个人存储中启用且支持直览的 S3 / OpenList 挂载，独立于「全部文件」
+// 挂载空间：用户个人存储中启用且支持直览的 S3 / OpenList / WebDAV 挂载，独立于「全部文件」
 const mountedSpaces = computed(() =>
   storages.items.filter(
     (it) =>
-      it.personal && (it.driver === 's3' || it.driver === 'openlist') && it.status === 'active',
+      it.personal &&
+      (it.driver === 's3' || it.driver === 'openlist' || it.driver === 'webdav') &&
+      it.status === 'active',
   ),
 )
 
 function mountIcon(space) {
-  return space.driver === 'openlist' ? 'link' : 'database'
+  return space.driver === 'openlist' || space.driver === 'webdav' ? 'link' : 'database'
 }
 
 function mountTitle(space) {
   const cfg = space.config || {}
-  if (space.driver === 'openlist') {
+  if (space.driver === 'openlist' || space.driver === 'webdav') {
     const base = cfg.base_url || ''
     const mount = cfg.mount_path || space.root_path || ''
     return [space.name, base, mount ? `挂载 ${mount}` : ''].filter(Boolean).join(' · ')

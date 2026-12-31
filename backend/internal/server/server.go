@@ -202,6 +202,9 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger, webFS fs.FS) (*Se
 			storages.GET("/:id/content", RequirePermission(svcs.RBAC, "file", "read"), storageHandler.UserMountContent)
 			storages.PUT("/:id/content", RequirePermission(svcs.RBAC, "file", "write"), storageHandler.UserMountSaveContent)
 			storages.GET("/:id/download", RequirePermission(svcs.RBAC, "file", "read"), storageHandler.UserMountDownload)
+			// 跨服务器互传：远端挂载文件导入「全部文件」 / 「全部文件」文件上传到远端挂载空间
+			storages.POST("/:id/import", RequirePermission(svcs.RBAC, "file", "write"), storageHandler.UserMountImport)
+			storages.POST("/:id/export", RequirePermission(svcs.RBAC, "file", "write"), storageHandler.UserMountExport)
 		}
 
 		// 隐私空间门禁

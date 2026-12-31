@@ -26,6 +26,7 @@ const (
 	DriverLocal    = "local"
 	DriverS3       = "s3"
 	DriverOpenList = "openlist"
+	DriverWebDAV   = "webdav"
 )
 
 // 存储传输模式。

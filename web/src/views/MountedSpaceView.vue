@@ -1,11 +1,13 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { downloadMountFile, listMountFiles, uploadMountFile } from '@/api/storage'
+import { downloadMountFile, exportMountFile, importMountFile, listMountFiles, uploadMountFile } from '@/api/storage'
 import FileIcon from '@/components/common/FileIcon.vue'
 import Icon from '@/components/common/Icon.vue'
 import AppPagination from '@/components/common/AppPagination.vue'
 import PreviewModal from '@/components/preview/PreviewModal.vue'
+import MountImportDialog from '@/components/storage/MountImportDialog.vue'
+import MountFilePickerDialog from '@/components/storage/MountFilePickerDialog.vue'
 import { useStoragesStore } from '@/stores/storages'
 import { useToastStore } from '@/stores/toast'
 import { fileTypeLabel } from '@/utils/fileType'
@@ -13,8 +15,9 @@ import { formatBytes, formatDateTime } from '@/utils/format'
 
 /**
  * 挂载空间浏览页（/mounts/:id?path=）：
- * 直接读取个人 S3 / OpenList 存储挂载路径下的既有文件，并支持单独上传到当前目录
- * （严格保持原始文件名与当前路径，不自动重命名 / 不覆盖同名文件）。
+ * 直接读取个人 S3 / OpenList / WebDAV 存储挂载路径下的既有文件，并支持：
+ * - 单独上传本地电脑文件到当前目录（严格保持原始文件名与当前路径，不自动重命名 / 不覆盖同名文件）；
+ * - 跨服务器互传：把远端文件「保存到我的文件」（下载到 PanLite VFS），把「全部文件」中的文件上传到当前挂载目录。
  * 与「全部文件」的 VFS 完全分离，不写入 files 表、不混入全部文件列表。
  */
 const route = useRoute()
@@ -50,9 +53,16 @@ const uploading = ref(false)
 const uploadItems = ref([])
 const uploadDir = ref('')
 
+// 跨服务器互传：远端文件 → 我的文件（导入）/ 我的文件 → 远端挂载空间（导出）
+const importDialog = ref({ open: false, entry: null })
+const importing = ref(false)
+const exportDialogOpen = ref(false)
+const exporting = ref(false)
+
 const driverLabel = computed(() => {
   if (policy.value?.driver === 'openlist') return 'OpenList'
   if (policy.value?.driver === 's3') return 'S3 对象存储'
+  if (policy.value?.driver === 'webdav') return 'WebDAV'
   return policy.value?.driver || ''
 })
 
@@ -256,6 +266,55 @@ function clearUploadRecords() {
   uploadDir.value = ''
 }
 
+/** 打开「保存到我的文件」对话框（将远端文件下载并保存到「全部文件」VFS）。 */
+function openImportDialog(entry) {
+  if (!entry || entry.kind === 'dir' || importing.value) return
+  importDialog.value = { open: true, entry }
+}
+
+async function confirmImport({ parent_id, conflict }) {
+  const entry = importDialog.value.entry
+  if (!entry || importing.value) return
+  importing.value = true
+  try {
+    const res = await importMountFile(policyId.value, {
+      path: entry.path,
+      parent_id: parent_id || 0,
+      conflict,
+    })
+    toast.success(`已保存到「全部文件」：${res?.name || entry.name}`)
+    importDialog.value = { open: false, entry: null }
+  } catch (err) {
+    toast.error(err?.message || '保存到我的文件失败')
+  } finally {
+    importing.value = false
+  }
+}
+
+function openExportDialog() {
+  if (!policy.value?.uploadable || exporting.value) return
+  exportDialogOpen.value = true
+}
+
+/** 将「全部文件」中选中的文件上传到当前挂载目录（保持原文件名，不覆盖同名文件）。 */
+async function confirmExport(file) {
+  if (!file || exporting.value) return
+  exporting.value = true
+  try {
+    const res = await exportMountFile(policyId.value, {
+      file_id: file.id,
+      path: currentPath.value,
+    })
+    toast.success(`已上传到当前挂载目录：${res?.remote_path || res?.name || file.name}`)
+    exportDialogOpen.value = false
+    load()
+  } catch (err) {
+    toast.error(err?.message || '上传到挂载空间失败')
+  } finally {
+    exporting.value = false
+  }
+}
+
 function entryLabel(entry) {
   if (entry.kind === 'dir') return '文件夹'
   return fileTypeLabel({ ...entry, kind: 'file' })
@@ -293,7 +352,7 @@ onMounted(() => {
         <div class="min-w-0 flex-1">
           <div class="flex min-w-0 items-center gap-1 overflow-x-auto text-sm">
             <Icon
-              :name="policy?.driver === 'openlist' ? 'link' : 'database'"
+              :name="policy?.driver === 'openlist' || policy?.driver === 'webdav' ? 'link' : 'database'"
               :size="17"
               class="shrink-0 text-primary"
             />
@@ -334,15 +393,27 @@ onMounted(() => {
         <div class="flex shrink-0 items-center gap-1">
           <button
             v-if="policy?.uploadable"
+            class="btn btn-outline btn-primary btn-sm gap-1"
+            type="button"
+            title="从「全部文件」选择本服务器上的文件上传到当前目录（保持原文件名，不覆盖同名文件）"
+            :disabled="uploading || exporting || loading"
+            @click="openExportDialog"
+          >
+            <span v-if="exporting" class="loading loading-spinner loading-xs"></span>
+            <Icon v-else name="folder" :size="15" />
+            <span class="hidden sm:inline">{{ exporting ? '上传中…' : '从我的文件上传' }}</span>
+          </button>
+          <button
+            v-if="policy?.uploadable"
             class="btn btn-primary btn-sm gap-1"
             type="button"
-            title="上传文件到当前目录（保持原文件名与路径，不覆盖同名文件）"
+            title="上传本地电脑文件到当前目录（保持原文件名与路径，不覆盖同名文件）"
             :disabled="uploading || loading"
             @click="triggerUpload"
           >
             <span v-if="uploading" class="loading loading-spinner loading-xs"></span>
             <Icon v-else name="upload" :size="15" />
-            <span>{{ uploading ? '上传中…' : '上传文件' }}</span>
+            <span>{{ uploading ? '上传中…' : '上传本地文件' }}</span>
           </button>
           <input
             ref="fileInput"
@@ -544,7 +615,7 @@ onMounted(() => {
                 />
               </button>
             </th>
-            <th class="w-24 text-right">操作</th>
+            <th class="w-36 text-right">操作</th>
           </tr>
         </thead>
         <tbody>
@@ -615,7 +686,19 @@ onMounted(() => {
                   v-if="entry.kind === 'file'"
                   type="button"
                   class="btn btn-ghost btn-xs btn-square"
-                  title="下载"
+                  title="保存到我的文件（下载到 PanLite 服务器「全部文件」）"
+                  aria-label="保存到我的文件"
+                  :disabled="importing"
+                  @click="openImportDialog(entry)"
+                >
+                  <span v-if="importing && importDialog.entry?.path === entry.path" class="loading loading-spinner loading-xs"></span>
+                  <Icon v-else name="save" :size="15" />
+                </button>
+                <button
+                  v-if="entry.kind === 'file'"
+                  type="button"
+                  class="btn btn-ghost btn-xs btn-square"
+                  title="下载到本地电脑"
                   aria-label="下载"
                   :disabled="downloadingPath === entry.path"
                   @click="handleDownload(entry)"
@@ -665,6 +748,23 @@ onMounted(() => {
       @close="previewOpen = false"
       @download="handlePreviewDownload"
       @saved="handlePreviewSaved"
+    />
+
+    <!-- 跨服务器互传：远端文件保存到「全部文件」 -->
+    <MountImportDialog
+      :open="importDialog.open"
+      :entry="importDialog.entry"
+      :loading="importing"
+      @cancel="importDialog.open = false"
+      @confirm="confirmImport"
+    />
+
+    <!-- 跨服务器互传：从「全部文件」选择文件上传到当前挂载目录 -->
+    <MountFilePickerDialog
+      :open="exportDialogOpen"
+      :loading="exporting"
+      @cancel="exportDialogOpen = false"
+      @confirm="confirmExport"
     />
   </div>
 </template>

@@ -418,6 +418,16 @@ func (s *StorageService) mountPolicyDTO(p *model.StoragePolicy, browser storage.
 		if prefix != "" {
 			source += " · 前缀 " + prefix
 		}
+	case model.DriverWebDAV:
+		base := strings.TrimRight(strVal(cfg["base_url"]), "/")
+		mount := strVal(cfg["mount_path"])
+		if mount == "" {
+			mount = p.RootPath
+		}
+		if mount == "" {
+			mount = "/"
+		}
+		source = base + " · 挂载 " + mount
 	}
 	if len(source) > mountPolicySourceMaxLen {
 		source = truncate(source, mountPolicySourceMaxLen)

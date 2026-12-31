@@ -344,6 +344,57 @@ func (h *StorageHandler) UserMountDownload(c *gin.Context) {
 	_, _ = io.Copy(c.Writer, res.Reader)
 }
 
+// UserMountImport POST /storages/:id/import
+// 将挂载空间中的远端文件下载到「全部文件」VFS 保存（支持 WebDAV / S3 / OpenList 挂载）。
+// body: { path: "远程文件相对路径（必填）", parent_id?: 0, conflict?: "rename|overwrite|skip" }
+func (h *StorageHandler) UserMountImport(c *gin.Context) {
+	id, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Path     string `json:"path"`
+		ParentID uint64 `json:"parent_id"`
+		Conflict string `json:"conflict"`
+	}
+	if !bindJSON(c, &req) {
+		return
+	}
+	res, err := h.storages.ImportMountFile(c.Request.Context(), CurrentUser(c).ID, id, req.Path, req.ParentID, req.Conflict, requestMeta(c))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
+// UserMountExport POST /storages/:id/export
+// 将「全部文件」中的文件上传到挂载空间指定目录（保持原文件名，不覆盖同名文件）。
+// body: { file_id: 123, path?: "目标目录相对路径（空串=挂载根目录）" }
+func (h *StorageHandler) UserMountExport(c *gin.Context) {
+	id, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		FileID uint64 `json:"file_id"`
+		Path   string `json:"path"`
+	}
+	if !bindJSON(c, &req) {
+		return
+	}
+	if req.FileID == 0 {
+		response.Fail(c, errors2.WithMessage(errors2.ErrInvalidParams, "缺少 file_id"))
+		return
+	}
+	res, err := h.storages.ExportFileToMount(c.Request.Context(), CurrentUser(c).ID, id, req.FileID, req.Path, requestMeta(c))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
 // RawMountPreview GET /mount-preview/:id?path=&uid=&exp=&sig=
 // 浏览器原生签名内联预览（图片 / 音视频 / PDF；<img>/<video>/<iframe> 无法携带 Bearer）。
 func (h *StorageHandler) RawMountPreview(c *gin.Context) {

@@ -103,6 +103,8 @@ type StorageService struct {
 	logger  *slog.Logger
 	drivers *driverManager
 	signer  *auth.ResourceSigner
+	files   *FileService   // 挂载空间导出（VFS 文件 → 挂载空间）使用
+	uploads *UploadService // 挂载空间导入（挂载空间文件 → VFS）使用
 }
 
 // decryptPolicyConfig 解析策略配置 JSON 并解密敏感字段（nil cipher 时原样解析，兼容历史明文）。
@@ -140,6 +142,16 @@ func NewStorageService(store *repository.Store, cipher *cryptoutil.Cipher, logge
 // SetResourceSigner 注入签名器（挂载空间内联预览签名使用）。
 func (s *StorageService) SetResourceSigner(signer *auth.ResourceSigner) {
 	s.signer = signer
+}
+
+// SetFileService 注入文件服务（挂载空间导出读取 VFS 文件使用）。
+func (s *StorageService) SetFileService(files *FileService) {
+	s.files = files
+}
+
+// SetUploadService 注入上传服务（挂载空间导入写入 VFS 使用）。
+func (s *StorageService) SetUploadService(uploads *UploadService) {
+	s.uploads = uploads
 }
 
 // capacityForPolicy 计算策略的容量 / 剩余可用空间信息。
@@ -211,7 +223,7 @@ func (s *StorageService) toDTO(ctx context.Context, p *model.StoragePolicy) Stor
 		TransferMode: p.TransferMode, MaxFileSize: p.MaxFileSize, ChunkSize: p.ChunkSize,
 		Status: p.Status, IsDefault: p.IsDefault, Priority: p.Priority, HasSecret: hasSecret, FileCount: count,
 		Browsable: p.OwnerID > 0 && p.Status == model.PolicyStatusActive &&
-			(p.Driver == model.DriverS3 || p.Driver == model.DriverOpenList),
+			(p.Driver == model.DriverS3 || p.Driver == model.DriverOpenList || p.Driver == model.DriverWebDAV),
 		TotalBytes: capacity.TotalBytes, FreeBytes: capacity.FreeBytes, UsedBytes: capacity.UsedBytes,
 		CapacityLimitBytes: capacity.LimitBytes, Capacity: capacity,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
@@ -273,7 +285,7 @@ func mergePolicyConfig(existing, incoming map[string]any) map[string]any {
 	return out
 }
 
-// validatePolicy 校验策略字段；personal=true 时仅允许 s3 / openlist。
+// validatePolicy 校验策略字段；personal=true 时仅允许 s3 / openlist / webdav。
 func validatePolicy(p *model.StoragePolicy, personal bool) error {
 	p.Name = strings.TrimSpace(p.Name)
 	if p.Name == "" {
@@ -286,11 +298,15 @@ func validatePolicy(p *model.StoragePolicy, personal bool) error {
 	switch p.Driver {
 	case model.DriverLocal:
 		if personal {
-			return validationError("个人存储仅支持 S3 与 OpenList")
+			return validationError("个人存储仅支持 S3、OpenList 与 WebDAV")
 		}
 	case model.DriverS3, model.DriverOpenList:
+	case model.DriverWebDAV:
+		if !personal {
+			return validationError("WebDAV 仅支持个人存储挂载，全局存储仅支持 local / s3 / openlist")
+		}
 	default:
-		return validationError("driver 仅支持 local / s3 / openlist")
+		return validationError("driver 仅支持 local / s3 / openlist / webdav")
 	}
 	if p.Status == "" {
 		p.Status = model.PolicyStatusActive
@@ -351,6 +367,42 @@ func validatePolicy(p *model.StoragePolicy, personal bool) error {
 		case model.TransferProxy, model.TransferRedirect:
 		default:
 			return validationError("OpenList 传输模式仅支持 proxy / redirect")
+		}
+		if p.RootPath == "" {
+			p.RootPath = strVal(cfg["mount_path"])
+		}
+	case model.DriverWebDAV:
+		base := strVal(cfg["base_url"])
+		if base == "" || (!strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://")) {
+			return validationError("WebDAV base_url 必须为 http(s) 地址")
+		}
+		if strVal(cfg["username"]) == "" || strVal(cfg["password"]) == "" {
+			return validationError("WebDAV 配置需要 username 与 password")
+		}
+		// 客户端标识（User-Agent）：可选，留空使用驱动默认值 Go-http-client/1.1;panlite
+		if cfg != nil {
+			if rawUA, ok := cfg["user_agent"]; ok {
+				ua := strings.TrimSpace(strVal(rawUA))
+				if ua == "" {
+					delete(cfg, "user_agent")
+				} else {
+					if utf8.RuneCountInString(ua) > 255 || strings.ContainsAny(ua, "\r\n") {
+						return validationError("WebDAV 客户端标识非法（最长 255 个字符，不能包含换行）")
+					}
+					for _, r := range ua {
+						if r < 0x20 || r == 0x7f {
+							return validationError("WebDAV 客户端标识不能包含控制字符")
+						}
+					}
+					cfg["user_agent"] = ua
+				}
+			}
+		}
+		if p.TransferMode == "" {
+			p.TransferMode = model.TransferProxy
+		}
+		if p.TransferMode != model.TransferProxy {
+			return validationError("WebDAV 传输模式仅支持 proxy")
 		}
 		if p.RootPath == "" {
 			p.RootPath = strVal(cfg["mount_path"])

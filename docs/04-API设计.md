@@ -244,7 +244,7 @@ HTTP 配合：400 参数 / 401 认证 / 403 权限 / 404 不存在 / 409 冲突 
 | 方法 | 路径 | 权限点 | 说明 |
 |---|---|---|---|
 | GET | /storages | file:read | 仅本人个人存储 + 系统分配空间汇总（不返回管理员全局存储池）→ `{items:[StoragePolicyDTO], system:{quota_bytes,used_bytes,available_bytes,unlimited}}` |
-| POST | /storages | file:write | 创建个人存储 `{name, driver:"s3"\|"openlist", config, transfer_mode?, root_path?}`（local 被拒绝） |
+| POST | /storages | file:write | 创建个人存储 `{name, driver:"s3"\|"openlist"\|"webdav", config, transfer_mode?, root_path?}`（local 被拒绝） |
 | PUT | /storages/:id | file:write | 更新本人个人存储（仅本人 `owner_id`，跨用户返回 `80001`；密钥留空保留旧值） |
 | DELETE | /storages/:id | file:write | 删除本人个人存储（被文件引用或正被设为默认时拒绝） |
 | POST | /storages/:id/test | file:write | 测试个人存储连通性 → `{ok:true, message:"连接成功"}`，失败 `80003` |
@@ -262,6 +262,12 @@ HTTP 配合：400 参数 / 401 认证 / 403 权限 / 404 不存在 / 409 冲突 
 > - 系统级存储分配由 `PUT /admin/settings` 的 `allocation_strategy` 控制：`fill_first`（默认，顺序填充：按 `priority ASC, id ASC` 选择第一个剩余空间足够的启用全局池，满后切换到下一个）、`most_available`（剩余空间优先）。所有池均满时上传返回 HTTP 507 + `code 80005`（存储空间不足）。全局池配额统一记在 `user_quotas.policy_id=0`（系统配额），用户迁移前指在全局池上的 `default_policy_id` 自动回退为 0。
 >
 > **M5 实现（2026-12-29）**：`StoragePolicyDTO` 字段：`id, owner_id, personal, name, driver, config（脱敏）, root_path, transfer_mode, max_file_size, chunk_size, status, is_default, has_secret, file_count, created_at, updated_at`。全局默认策略不能停用或删除，删除前校验文件引用（默认策略或存在文件引用时返回 HTTP 409 冲突）；`storage_policies` 的个人策略 `is_default` 始终为 false，用户默认记录在 `users.default_policy_id`。审计动作：管理员 `storage.create / storage.update / storage.delete`，用户 `storage.personal.create / storage.personal.update / storage.personal.delete / storage.user.set_default`。错误码：`80001` 策略不存在（含跨用户）、`80002` 驱动不可用、`80003` 连通失败、`80004` 策略停用（停用策略作为默认 / 写入等业务校验）、`80005` 存储空间不足（所有存储池均已满）。路由 `/api/v1/storages*` 注册在需登录分组下（`file:read` / `file:write`），`/api/v1/admin/storages*` 需 `storage:manage`。
+
+> **WebDAV 挂载与挂载空间互传（2026-12-31）**：
+> - `driver="webdav"` 仅支持个人存储（全局 `/admin/storages` 创建 webdav 返回 `90001`）；`config` 字段：`base_url`（http/https，如 `https://host/webdav`）、`username`、`password`、`mount_path`（可选子路径，空 = base_url 根）、`user_agent`（可选，客户端标识 / User-Agent，最长 255 字符、禁止换行与控制字符，首尾空白自动去除；留空或清空即使用默认值 `Go-http-client/1.1;PanLite/{版本号}`（版本号为后端 `version.Version`，未注入时为 `dev`），非敏感字段正常返回）；`username` 与 `password` 必填，`transfer_mode` 固定 `proxy`；`password` 属敏感字段（`has_secret=true`，返回脱敏，更新留空保留原值）。`browsable=true`，与 S3 / OpenList 共用既有挂载空间接口：`GET /storages/:id/files?path=`、`GET /storages/:id/preview?path=`、`GET /storages/:id/content?path=`、`GET /storages/:id/raw-preview?path=`、`GET /storages/:id/download?path=`、`POST /storages/:id/files?path=`（multipart 上传，保持原文件名与当前路径，不覆盖同名文件）、`DELETE /storages/:id/files?path=`。
+> - **保存到我的文件（导入）**：`POST /storages/:id/import`（`file:write`），body `{path:"远程文件相对路径（必填，不支持文件夹）", parent_id?: 0, conflict?: "rename"|"overwrite"|"skip"（默认 rename）}`；服务端从挂载空间流式拉取到 `{upload.temp_dir}/imports/` 临时文件并同步计算 SHA-256，校验策略单文件上限与配额后按内容寻址写入目标存储（同策略同哈希同大小复用已有对象去重），事务内处理同名冲突、扣配额、建元数据并投递缩略图任务；返回 `{policy_id, direction:"import", remote_path, name, size, file: FileDTO}`。`conflict=skip` 命中时返回已存在文件 DTO（不重复占用配额）。
+> - **上传到挂载空间（导出）**：`POST /storages/:id/export`（`file:write`），body `{file_id, path?: 目标目录相对路径（空串=挂载根目录）}`；校验目标目录存在且为文件夹、文件归属 / 隐私门禁（复用下载校验）与策略单文件上限后流式 `Get → PutMount`，严格保持原文件名；目标目录已存在同名文件 / 文件夹返回 HTTP 409 + `30003`（不自动重命名、不覆盖）；目录不存在返回 404；文件夹不支持导出；返回 `{policy_id, direction:"export", remote_path, name, size}`。
+> - **适用范围**：导入 / 导出基于 `MountBrowser` / `MountUploader` 接口，对 **WebDAV、S3、OpenList** 三类挂载空间统一生效。审计动作：`file.import_mount`（含 policy_id / remote_path / sha256 / dedup）与 `storage.export_mount_file`（含 file_id / path / size）。跨用户访问他人存储策略统一返回 `80001`（HTTP 404）。临时文件由 `clean_uploads` 周期任务清理超过 24 小时的残留。
 
 ### 3.10 管理 `/admin`（需权限点）
 | 方法 | 路径 | 权限点 |

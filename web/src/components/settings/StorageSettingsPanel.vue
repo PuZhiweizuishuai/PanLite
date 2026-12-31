@@ -42,6 +42,7 @@ const driverMeta = {
   local: { label: '本地存储', icon: 'server', badge: 'badge-neutral' },
   s3: { label: 'S3 对象存储', icon: 'database', badge: 'badge-primary' },
   openlist: { label: 'OpenList', icon: 'link', badge: 'badge-secondary' },
+  webdav: { label: 'WebDAV', icon: 'link', badge: 'badge-accent' },
 }
 
 function driverInfo(driver) {
@@ -67,6 +68,11 @@ function storageSummary(policy) {
     const mount = cfg.mount_path ? ` · 挂载 ${cfg.mount_path}` : ''
     return `${base}${mount}`
   }
+  if (policy.driver === 'webdav') {
+    const base = cfg.base_url || '-'
+    const mount = cfg.mount_path || policy.root_path || '/'
+    return `${base} · 挂载 ${mount}`
+  }
   return '-'
 }
 
@@ -74,11 +80,11 @@ function isPersonalDefault(policy) {
   return Boolean(policy.is_default) || Number(user.profile?.default_policy_id ?? 0) === policy.id
 }
 
-/** 个人存储（S3 / OpenList）启用后即可作为「挂载空间」在文件管理侧边栏直接浏览远端既有文件。 */
+/** 个人存储（S3 / OpenList / WebDAV）启用后即可作为「挂载空间」在文件管理侧边栏直接浏览远端既有文件。 */
 function canBrowse(policy) {
   if (policy.status !== 'active') return false
   if (typeof policy.browsable === 'boolean') return policy.browsable
-  return policy.driver === 's3' || policy.driver === 'openlist'
+  return policy.driver === 's3' || policy.driver === 'openlist' || policy.driver === 'webdav'
 }
 
 async function load() {
@@ -166,8 +172,8 @@ onMounted(load)
           存储配置
         </h2>
         <p class="mt-1 text-sm text-base-content/60">
-          系统存储由管理员统一配置并按策略自动分配；你也可以挂载自己的 S3 或
-          OpenList。个人存储启用后会作为
+          系统存储由管理员统一配置并按策略自动分配；你也可以挂载自己的 S3、OpenList 或
+          WebDAV。个人存储启用后会作为
           「挂载空间」显示在文件管理侧边栏，可直接浏览远端已有文件（与「全部文件」分开，不混在一起）。
         </p>
       </div>
@@ -269,14 +275,14 @@ onMounted(load)
         我的挂载空间（个人存储）
       </h3>
       <p class="-mt-1 text-xs text-base-content/50">
-        挂载后可点击「浏览文件」直接查看、预览、下载 OpenList / S3 中已有的文件，也可以上传文件到
-        指定目录；这些远端内容不会出现在「全部文件」中。
+        挂载后可点击「浏览文件」直接查看、预览、下载 OpenList / S3 / WebDAV 中已有的文件，也可以上传文件到
+        指定目录，并支持与「全部文件」双向互传（把远端文件保存到本机、把本机文件上传到远端）；这些远端内容不会出现在「全部文件」中。
       </p>
       <div
         v-if="!personalItems.length && !loading"
         class="rounded-box border border-dashed border-base-300 p-6 text-center text-sm text-base-content/55"
       >
-        你还没有个人存储。点击右上角「新建个人存储」添加自己的 S3 或 OpenList 挂载。
+        你还没有个人存储。点击右上角「新建个人存储」添加自己的 S3、OpenList 或 WebDAV 挂载。
       </div>
       <div class="grid gap-2 sm:grid-cols-2">
         <div
