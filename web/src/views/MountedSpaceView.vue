@@ -9,6 +9,7 @@ import PreviewModal from '@/components/preview/PreviewModal.vue'
 import MountImportDialog from '@/components/storage/MountImportDialog.vue'
 import MountFilePickerDialog from '@/components/storage/MountFilePickerDialog.vue'
 import { useStoragesStore } from '@/stores/storages'
+import { useFilesStore } from '@/stores/files'
 import { useToastStore } from '@/stores/toast'
 import { fileTypeLabel } from '@/utils/fileType'
 import { formatBytes, formatDateTime } from '@/utils/format'
@@ -23,7 +24,21 @@ import { formatBytes, formatDateTime } from '@/utils/format'
 const route = useRoute()
 const router = useRouter()
 const storages = useStoragesStore()
+const filesStore = useFilesStore()
 const toast = useToastStore()
+
+/** 视图模式与「全部文件」共用同一持久化偏好（list / grid），网格视图只显示类型图标、不加载原图 / 缩略图 / 视频封面。 */
+const viewMode = computed(() => (filesStore.viewMode === 'grid' ? 'grid' : 'list'))
+function setViewMode(mode) {
+  filesStore.setViewMode(mode)
+}
+function changeSortField(field) {
+  if (sort.value === field) return
+  sort.value = field
+  order.value = 'asc'
+  page.value = 1
+  load()
+}
 
 const policyId = computed(() => Number(route.params.id) || 0)
 const currentPath = computed(() => String(route.query.path || '').replace(/^\/+|\/+$/g, ''))
@@ -267,8 +282,9 @@ function clearUploadRecords() {
 }
 
 /** 打开「保存到我的文件」对话框（将远端文件下载并保存到「全部文件」VFS）。 */
+/** 打开「保存到我的文件」对话框（将远端文件 / 文件夹下载并保存到「全部文件」VFS）。 */
 function openImportDialog(entry) {
-  if (!entry || entry.kind === 'dir' || importing.value) return
+  if (!entry || importing.value) return
   importDialog.value = { open: true, entry }
 }
 
@@ -282,7 +298,26 @@ async function confirmImport({ parent_id, conflict }) {
       parent_id: parent_id || 0,
       conflict,
     })
-    toast.success(`已保存到「全部文件」：${res?.name || entry.name}`)
+    if (entry.kind === 'dir' || res?.is_dir) {
+      const imported = Number(res?.imported_count || 0)
+      const skipped = Number(res?.skipped_count || 0)
+      const failed = Number(res?.failed_count || 0)
+      const parts = [`成功 ${imported} 个文件`]
+      if (skipped) parts.push(`跳过 ${skipped} 项`)
+      if (failed) parts.push(`失败 ${failed} 项`)
+      const name = res?.name || entry.name
+      if (imported === 0 && failed > 0) {
+        const detail = res?.errors?.[0] ? `（${res.errors[0]}）` : ''
+        toast.error(`保存文件夹「${name}」失败：${parts.join('，')}${detail}`)
+      } else if (failed > 0) {
+        const detail = res?.errors?.[0] ? `，如：${res.errors[0]}` : ''
+        toast.info(`已保存文件夹「${name}」到「全部文件」：${parts.join('，')}${detail}`)
+      } else {
+        toast.success(`已保存文件夹「${name}」到「全部文件」：${parts.join('，')}`)
+      }
+    } else {
+      toast.success(`已保存到「全部文件」：${res?.name || entry.name}`)
+    }
     importDialog.value = { open: false, entry: null }
   } catch (err) {
     toast.error(err?.message || '保存到我的文件失败')
@@ -340,6 +375,7 @@ watch(
 )
 
 onMounted(() => {
+  filesStore.ensureViewMode()
   storages.load()
 })
 </script>
@@ -482,6 +518,52 @@ onMounted(() => {
         <span v-if="keyword" class="badge badge-soft badge-primary badge-sm">
           筛选：{{ keyword }}
         </span>
+        <div class="ml-auto flex items-center gap-1.5">
+          <template v-if="viewMode === 'grid'">
+            <select
+              class="select select-bordered select-sm w-auto"
+              :value="sort"
+              aria-label="排序字段"
+              @change="changeSortField($event.target.value)"
+            >
+              <option value="name">名称</option>
+              <option value="size">大小</option>
+              <option value="modified">修改时间</option>
+            </select>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm btn-square"
+              :title="order === 'asc' ? '升序（点击切换为降序）' : '降序（点击切换为升序）'"
+              :aria-label="order === 'asc' ? '当前升序' : '当前降序'"
+              :disabled="loading"
+              @click="toggleSort(sort)"
+            >
+              <Icon :name="order === 'asc' ? 'arrow-up' : 'arrow-down'" :size="15" />
+            </button>
+          </template>
+          <div class="join">
+            <button
+              type="button"
+              class="btn join-item btn-sm btn-square"
+              :class="viewMode === 'list' ? 'btn-active' : 'btn-ghost'"
+              title="列表视图"
+              aria-label="列表视图"
+              @click="setViewMode('list')"
+            >
+              <Icon name="list" :size="16" />
+            </button>
+            <button
+              type="button"
+              class="btn join-item btn-sm btn-square"
+              :class="viewMode === 'grid' ? 'btn-active' : 'btn-ghost'"
+              title="网格视图"
+              aria-label="网格视图"
+              @click="setViewMode('grid')"
+            >
+              <Icon name="grid" :size="16" />
+            </button>
+          </div>
+        </div>
       </div>
 
       <!-- 上传记录：仅展示当前批次的进度与结果，不提供其它远端管理操作 -->
@@ -564,6 +646,129 @@ onMounted(() => {
             <Icon name="folder" :size="14" />
             返回全部文件
           </RouterLink>
+        </div>
+      </div>
+
+      <!-- 网格视图：仅显示文件类型图标（不加载远端原图 / 缩略图 / 视频封面），样式与「全部文件」网格一致 -->
+      <div v-else-if="viewMode === 'grid'" class="p-3">
+        <div
+          v-if="loading && !hasEntries"
+          class="flex justify-center py-12 text-sm text-base-content/50"
+        >
+          <span class="loading loading-spinner loading-sm mr-2"></span>
+          正在读取挂载空间…
+        </div>
+        <div
+          v-else-if="!hasEntries"
+          class="flex flex-col items-center gap-2 py-14 text-sm text-base-content/50"
+        >
+          <Icon name="folder" :size="40" class="text-base-content/30" />
+          <span>{{ keyword ? `当前目录下没有匹配「${keyword}」的文件` : '该目录为空' }}</span>
+        </div>
+        <div
+          v-else
+          class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6"
+        >
+          <div
+            v-for="entry in entries"
+            :key="entry.path"
+            class="group relative flex cursor-pointer flex-col overflow-hidden rounded-box border border-base-300 bg-base-100 transition-all hover:-translate-y-0.5 hover:shadow-md"
+            :class="{ 'pointer-events-none opacity-60': loading }"
+            @click="openEntry(entry)"
+          >
+            <div class="relative flex h-28 items-center justify-center overflow-hidden bg-base-200">
+              <FileIcon
+                :file="entry"
+                :size="46"
+                class="transition-transform duration-300 group-hover:scale-105"
+              />
+              <span
+                v-if="entry.kind === 'file' && entry.preview_kind !== 'none'"
+                class="badge badge-ghost badge-xs absolute left-2 top-2 border-none bg-base-100/85"
+                title="支持在线预览"
+              >
+                可预览
+              </span>
+            </div>
+            <div class="min-w-0 p-2">
+              <div class="flex items-center gap-1">
+                <FileIcon :file="entry" :size="15" class="shrink-0" />
+                <button
+                  type="button"
+                  class="min-w-0 flex-1 truncate text-left text-sm font-medium hover:underline"
+                  :title="`${entry.name}（${entryLabel(entry)}）`"
+                  @click.stop="openEntry(entry)"
+                >
+                  {{ entry.name }}
+                </button>
+              </div>
+              <div class="mt-1 flex items-center justify-between gap-1 text-[11px] text-base-content/50">
+                <span class="truncate">
+                  {{
+                    entry.kind === 'dir'
+                      ? formatDateTime(entry.modified_at, 'YYYY-MM-DD')
+                      : entrySize(entry)
+                  }}
+                </span>
+                <span class="shrink-0">{{ entryLabel(entry) }}</span>
+              </div>
+              <div class="mt-1.5 flex items-center justify-end gap-0.5" @click.stop>
+                <button
+                  v-if="entry.kind === 'file' && entry.preview_kind !== 'none'"
+                  type="button"
+                  class="btn btn-ghost btn-xs btn-square"
+                  title="预览"
+                  aria-label="预览"
+                  @click="openEntry(entry)"
+                >
+                  <Icon name="eye" :size="15" />
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-xs btn-square"
+                  :title="
+                    entry.kind === 'dir'
+                      ? '保存到我的文件（递归下载整个文件夹到 PanLite 服务器「全部文件」）'
+                      : '保存到我的文件（下载到 PanLite 服务器「全部文件」）'
+                  "
+                  :aria-label="entry.kind === 'dir' ? '保存文件夹到我的文件' : '保存到我的文件'"
+                  :disabled="importing"
+                  @click="openImportDialog(entry)"
+                >
+                  <span
+                    v-if="importing && importDialog.entry?.path === entry.path"
+                    class="loading loading-spinner loading-xs"
+                  ></span>
+                  <Icon v-else name="save" :size="15" />
+                </button>
+                <button
+                  v-if="entry.kind === 'file'"
+                  type="button"
+                  class="btn btn-ghost btn-xs btn-square"
+                  title="下载到本地电脑"
+                  aria-label="下载"
+                  :disabled="downloadingPath === entry.path"
+                  @click="handleDownload(entry)"
+                >
+                  <span
+                    v-if="downloadingPath === entry.path"
+                    class="loading loading-spinner loading-xs"
+                  ></span>
+                  <Icon v-else name="download" :size="15" />
+                </button>
+                <button
+                  v-if="entry.kind === 'dir'"
+                  type="button"
+                  class="btn btn-ghost btn-xs btn-square"
+                  title="打开文件夹"
+                  aria-label="打开文件夹"
+                  @click="goTo(entry.path)"
+                >
+                  <Icon name="chevron-right" :size="16" />
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -683,11 +888,14 @@ onMounted(() => {
                   <Icon name="eye" :size="15" />
                 </button>
                 <button
-                  v-if="entry.kind === 'file'"
                   type="button"
                   class="btn btn-ghost btn-xs btn-square"
-                  title="保存到我的文件（下载到 PanLite 服务器「全部文件」）"
-                  aria-label="保存到我的文件"
+                  :title="
+                    entry.kind === 'dir'
+                      ? '保存到我的文件（递归下载整个文件夹到 PanLite 服务器「全部文件」）'
+                      : '保存到我的文件（下载到 PanLite 服务器「全部文件」）'
+                  "
+                  :aria-label="entry.kind === 'dir' ? '保存文件夹到我的文件' : '保存到我的文件'"
                   :disabled="importing"
                   @click="openImportDialog(entry)"
                 >
@@ -750,7 +958,7 @@ onMounted(() => {
       @saved="handlePreviewSaved"
     />
 
-    <!-- 跨服务器互传：远端文件保存到「全部文件」 -->
+    <!-- 跨服务器互传：远端文件 / 文件夹保存到「全部文件」 -->
     <MountImportDialog
       :open="importDialog.open"
       :entry="importDialog.entry"

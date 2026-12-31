@@ -345,8 +345,9 @@ func (h *StorageHandler) UserMountDownload(c *gin.Context) {
 }
 
 // UserMountImport POST /storages/:id/import
-// 将挂载空间中的远端文件下载到「全部文件」VFS 保存（支持 WebDAV / S3 / OpenList 挂载）。
-// body: { path: "远程文件相对路径（必填）", parent_id?: 0, conflict?: "rename|overwrite|skip" }
+// 将挂载空间中的远端文件 / 文件夹下载到「全部文件」VFS 保存（支持 WebDAV / S3 / OpenList 挂载）。
+// 文件夹会递归导入并保留目录结构；单个文件失败不中断整个文件夹，结果返回成功 / 跳过 / 失败计数与原因摘要。
+// body: { path: "远程文件或文件夹相对路径（必填）", parent_id?: 0, conflict?: "rename|overwrite|skip" }
 func (h *StorageHandler) UserMountImport(c *gin.Context) {
 	id, ok := parseIDParam(c, "id")
 	if !ok {
@@ -360,7 +361,7 @@ func (h *StorageHandler) UserMountImport(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	res, err := h.storages.ImportMountFile(c.Request.Context(), CurrentUser(c).ID, id, req.Path, req.ParentID, req.Conflict, requestMeta(c))
+	res, err := h.storages.ImportMountPath(c.Request.Context(), CurrentUser(c).ID, id, req.Path, req.ParentID, req.Conflict, requestMeta(c))
 	if err != nil {
 		response.Fail(c, err)
 		return

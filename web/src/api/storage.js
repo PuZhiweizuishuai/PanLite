@@ -124,8 +124,9 @@ export async function downloadMountFile(id, path, fallbackName = 'download') {
 }
 
 /**
- * 将挂载空间中的远端文件下载并保存到「全部文件」（支持 WebDAV / S3 / OpenList 挂载）。
- * payload: { path: 远程文件相对路径, parent_id?: 目标文件夹 ID（0=根目录）, conflict?: rename|overwrite|skip }
+ * 将挂载空间中的远端文件或文件夹下载并保存到「全部文件」（支持 WebDAV / S3 / OpenList 挂载）。
+ * 文件夹会递归导入并保留目录结构，结果返回 imported_count / skipped_count / failed_count / errors。
+ * payload: { path: 远程文件或文件夹相对路径, parent_id?: 目标文件夹 ID（0=根目录）, conflict?: rename|overwrite|skip }
  */
 export function importMountFile(id, payload) {
   return http.post(`/storages/${id}/import`, payload, { timeout: 0 })

@@ -174,6 +174,7 @@ function openPrivacySet(file) {
 const dragExternal = ref(false)
 let dragDepth = 0
 const fileInput = ref(null)
+const folderInput = ref(null)
 
 // 剪贴板（组件内复制 / 剪切后 Ctrl+V 粘贴到当前目录）
 const clipboard = ref({ op: '', ids: [] })
@@ -885,6 +886,20 @@ function onFileInputChange(e) {
   e.target.value = ''
 }
 
+function triggerFolderUpload() {
+  folderInput.value?.click()
+}
+
+function onFolderInputChange(e) {
+  const files = e.target.files
+  if (files?.length) {
+    upload.enqueueFolder(files, props.parentId)
+  } else {
+    toast.info('所选文件夹为空或没有可上传的文件')
+  }
+  e.target.value = ''
+}
+
 // ---------- 详情联动 ----------
 function onDetailsChanged(updated) {
   if (!updated) return
@@ -980,6 +995,14 @@ watch(
   },
 )
 
+// 文件夹上传自动创建目录后，同步刷新侧栏文件夹树
+watch(
+  () => upload.foldersChangedAt,
+  () => {
+    folderTree.invalidate()
+  },
+)
+
 // 点击空白处清除选择
 function onContentClick(e) {
   if (e.target === e.currentTarget) {
@@ -1043,6 +1066,15 @@ onBeforeUnmount(() => {
               <Icon name="upload" :size="16" />
               上传文件
             </button>
+            <button
+              class="btn btn-primary btn-outline btn-sm gap-1"
+              type="button"
+              @click="triggerFolderUpload"
+            >
+              <Icon name="folder-up" :size="16" />
+              <span class="hidden sm:inline">上传文件夹</span>
+              <span class="sm:hidden">文件夹</span>
+            </button>
             <input
               ref="fileInput"
               type="file"
@@ -1050,6 +1082,16 @@ onBeforeUnmount(() => {
               class="hidden"
               aria-hidden="true"
               @change="onFileInputChange"
+            />
+            <input
+              ref="folderInput"
+              type="file"
+              webkitdirectory
+              directory
+              multiple
+              class="hidden"
+              aria-hidden="true"
+              @change="onFolderInputChange"
             />
           </template>
           <button

@@ -6,8 +6,8 @@ import Icon from '@/components/common/Icon.vue'
 import { formatBytes } from '@/utils/format'
 
 /**
- * 「保存到我的文件」对话框：把挂载空间远端文件导入「全部文件」VFS。
- * 选择目标文件夹（懒加载树，可选根目录）+ 同名冲突策略（重命名 / 覆盖 / 跳过）。
+ * 「保存到我的文件」对话框：把挂载空间远端文件 / 文件夹导入「全部文件」VFS。
+ * 选择目标文件夹（懒加载树，可选根目录）+ 同名冲突策略（重命名 / 覆盖 / 跳过；文件夹按递归规则处理）。
  */
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -67,10 +67,19 @@ function onConfirm() {
         保存到我的文件
       </h3>
       <p class="mt-1 text-xs leading-relaxed text-base-content/60">
-        将远端文件
-        <span class="font-medium text-base-content/80">{{ entry?.name }}</span>
-        （{{ formatBytes(entry?.size || 0) }}）下载并保存到你的 PanLite
-        服务器「全部文件」，占用你的存储配额（相同内容自动去重）。
+        <template v-if="entry?.kind === 'dir'">
+          将远端文件夹
+          <span class="font-medium text-base-content/80">{{ entry?.name }}</span>
+          及其全部内容（保留目录结构，含子文件夹）递归下载并保存到你的 PanLite
+          服务器「全部文件」；逐个文件占用存储配额（相同内容自动去重），
+          单个文件失败不会中断整个文件夹，完成后汇报成功 / 跳过 / 失败数量。
+        </template>
+        <template v-else>
+          将远端文件
+          <span class="font-medium text-base-content/80">{{ entry?.name }}</span>
+          （{{ formatBytes(entry?.size || 0) }}）下载并保存到你的 PanLite
+          服务器「全部文件」，占用你的存储配额（相同内容自动去重）。
+        </template>
       </p>
 
       <div class="mt-3">
@@ -112,19 +121,19 @@ function onConfirm() {
       </div>
 
       <div class="mt-3">
-        <div class="mb-1 text-xs font-medium text-base-content/70">同名文件处理</div>
+        <div class="mb-1 text-xs font-medium text-base-content/70">同名处理（对文件夹及内部条目生效）</div>
         <div class="flex flex-col gap-1.5 text-sm">
           <label class="flex cursor-pointer items-center gap-2">
             <input v-model="conflict" type="radio" class="radio radio-sm" value="rename" />
-            <span>自动重命名（推荐）：保留两者，新文件追加序号</span>
+            <span>自动重命名（推荐）：同名时新建带序号文件夹 / 文件，保留两者</span>
           </label>
           <label class="flex cursor-pointer items-center gap-2">
             <input v-model="conflict" type="radio" class="radio radio-sm" value="overwrite" />
-            <span>覆盖已有文件（原文件移入回收站）</span>
+            <span>覆盖：同名文件移入回收站（同名文件夹合并，内部文件按覆盖处理）</span>
           </label>
           <label class="flex cursor-pointer items-center gap-2">
             <input v-model="conflict" type="radio" class="radio radio-sm" value="skip" />
-            <span>跳过：若已存在同名文件则不再下载</span>
+            <span>跳过：已存在的同名文件不再下载（同名文件夹合并，仅导入新增文件）</span>
           </label>
         </div>
       </div>

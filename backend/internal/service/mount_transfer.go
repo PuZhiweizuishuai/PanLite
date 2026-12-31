@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"panlite/internal/model"
@@ -32,7 +33,37 @@ type MountTransferResult struct {
 	RemotePath string   `json:"remote_path"`
 	Name       string   `json:"name"`
 	Size       int64    `json:"size"`
-	File       *FileDTO `json:"file,omitempty"` // 导入时返回新建的 VFS 文件 DTO
+	IsDir      bool     `json:"is_dir,omitempty"` // 导入远端文件夹时为 true
+	File       *FileDTO `json:"file,omitempty"`   // 导入时返回新建的 VFS 文件 / 文件夹 DTO
+	// 文件夹导入统计（逐文件尽力导入，单个失败不中断整个目录）
+	ImportedCount int      `json:"imported_count,omitempty"`
+	SkippedCount  int      `json:"skipped_count,omitempty"`
+	FailedCount   int      `json:"failed_count,omitempty"`
+	Errors        []string `json:"errors,omitempty"` // 失败 / 跳过原因摘要（最多 20 条）
+}
+
+// 文件夹导入保护上限：避免一次请求遍历 / 创建无限多条目。
+const (
+	maxImportFolderEntries = 5000
+	maxImportFolderErrors  = 20
+	maxImportFolderDepth   = 32
+)
+
+type folderImportStats struct {
+	visited   int
+	imported  int
+	skipped   int
+	failed    int
+	totalSize int64
+	errors    []string
+	aborted   bool
+}
+
+func (st *folderImportStats) addError(msg string) {
+	st.failed++
+	if len(st.errors) < maxImportFolderErrors {
+		st.errors = append(st.errors, msg)
+	}
 }
 
 // SaveStreamInput 是 UploadService.SaveStream 的输入。
@@ -275,9 +306,10 @@ func (u *UploadService) SaveStream(ctx context.Context, userID uint64, meta Requ
 	return dto, nil
 }
 
-// ImportMountFile 把挂载空间中的远端文件下载并保存到「全部文件」VFS（支持 WebDAV / S3 / OpenList 挂载）。
-// 目标目录 parentID=0 表示「全部文件」根目录；conflict 支持 rename（默认）/ overwrite / skip。
-func (s *StorageService) ImportMountFile(ctx context.Context, userID, policyID uint64, rawPath string, parentID uint64, conflict string, meta RequestMeta) (*MountTransferResult, error) {
+// ImportMountPath 把挂载空间中的远端路径（文件或文件夹）下载并保存到「全部文件」VFS
+// （支持 WebDAV / S3 / OpenList 挂载）。目标目录 parentID=0 表示「全部文件」根目录；
+// 文件夹递归导入并保留目录结构，conflict 支持 rename（默认）/ overwrite / skip。
+func (s *StorageService) ImportMountPath(ctx context.Context, userID, policyID uint64, rawPath string, parentID uint64, conflict string, meta RequestMeta) (*MountTransferResult, error) {
 	if s.uploads == nil {
 		return nil, errs.Wrap(errs.CodeInternal, http.StatusInternalServerError, "上传服务未初始化", errors.New("upload service not configured"))
 	}
@@ -286,7 +318,7 @@ func (s *StorageService) ImportMountFile(ctx context.Context, userID, policyID u
 		return nil, err
 	}
 	if rel == "" {
-		return nil, validationError("缺少远程文件路径")
+		return nil, validationError("缺少远程路径")
 	}
 	p, browser, err := s.mountBrowser(ctx, userID, policyID)
 	if err != nil {
@@ -297,26 +329,9 @@ func (s *StorageService) ImportMountFile(ctx context.Context, userID, policyID u
 		return nil, mountStorageError(err)
 	}
 	if info.IsDir {
-		return nil, validationError("暂不支持直接下载文件夹，请进入文件夹选择文件")
+		return s.importMountFolder(ctx, userID, policyID, p, browser, rel, parentID, conflict, meta)
 	}
-	name := path.Base(rel)
-	if p.MaxFileSize > 0 && info.Size > p.MaxFileSize {
-		return nil, errs.New(errs.CodeFileTooLarge, http.StatusRequestEntityTooLarge,
-			fmt.Sprintf("文件超出该存储允许的单文件大小上限（%d 字节）", p.MaxFileSize))
-	}
-	rc, size, err := browser.OpenMount(ctx, rel)
-	if err != nil {
-		return nil, mountStorageError(err)
-	}
-	defer func() { _ = rc.Close() }()
-	_ = size
-	dto, err := s.uploads.SaveStream(ctx, userID, meta, rc, SaveStreamInput{
-		ParentID:    parentID,
-		Name:        name,
-		Conflict:    conflict,
-		AuditAction: "file.import_mount",
-		AuditExtra:  map[string]any{"policy_id": policyID, "remote_path": rel},
-	})
+	dto, err := s.importRemoteFile(ctx, userID, policyID, p, browser, rel, path.Base(rel), info.Size, parentID, conflict, meta)
 	if err != nil {
 		return nil, err
 	}
@@ -324,6 +339,235 @@ func (s *StorageService) ImportMountFile(ctx context.Context, userID, policyID u
 		PolicyID: policyID, Direction: "import", RemotePath: rel,
 		Name: dto.Name, Size: dto.Size, File: dto,
 	}, nil
+}
+
+// importRemoteFile 下载单个远端文件并写入 VFS（校验单文件上限）。
+func (s *StorageService) importRemoteFile(ctx context.Context, userID, policyID uint64, p *model.StoragePolicy, browser storage.MountBrowser, remotePath, name string, sizeHint int64, parentID uint64, conflict string, meta RequestMeta) (*FileDTO, error) {
+	if p.MaxFileSize > 0 && sizeHint > p.MaxFileSize {
+		return nil, errs.New(errs.CodeFileTooLarge, http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("文件超出该存储允许的单文件大小上限（%d 字节）", p.MaxFileSize))
+	}
+	rc, _, err := browser.OpenMount(ctx, remotePath)
+	if err != nil {
+		return nil, mountStorageError(err)
+	}
+	defer func() { _ = rc.Close() }()
+	return s.uploads.SaveStream(ctx, userID, meta, rc, SaveStreamInput{
+		ParentID:    parentID,
+		Name:        name,
+		Conflict:    conflict,
+		AuditAction: "file.import_mount",
+		AuditExtra:  map[string]any{"policy_id": policyID, "remote_path": remotePath},
+	})
+}
+
+// findChild 查询 VFS 指定父目录下的同名存活条目；不存在返回 (nil, nil)。
+func (s *StorageService) findChild(ctx context.Context, userID, parentID uint64, name string) (*model.File, error) {
+	item, err := s.store.Files.FindChildByName(ctx, userID, parentID, name)
+	if err != nil {
+		if repository.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if item == nil || item.ID == 0 {
+		return nil, nil
+	}
+	return item, nil
+}
+
+// ensureImportFolder 在 VFS 指定父目录下确保导入目标文件夹存在：
+//   - 同名文件夹已存在：直接复用（合并导入）；
+//   - 同名文件已存在：rename → 新建带序号文件夹；overwrite → 旧文件进回收站后新建同名文件夹；
+//     skip → 返回 action="skip"（整目录跳过）；
+//   - 不存在：新建文件夹。
+//
+// 返回 (文件夹 DTO, action, error)，action 为 created / existing / skip。
+func (s *StorageService) ensureImportFolder(ctx context.Context, userID uint64, meta RequestMeta, parentID uint64, name, conflict string) (*FileDTO, string, error) {
+	name, err := cleanEntryName(name)
+	if err != nil {
+		return nil, "", err
+	}
+	existing, err := s.findChild(ctx, userID, parentID, name)
+	if err != nil {
+		return nil, "", err
+	}
+	if existing != nil {
+		if existing.Kind == model.FileKindDir {
+			// 同名文件夹：skip / overwrite 合并进既有目录（文件级再按冲突处理）；rename 新建别名目录
+			if conflict != ConflictRename {
+				d := toFileDTO(existing)
+				return &d, "existing", nil
+			}
+			newName, err := resolveAvailableName(ctx, s.store, userID, parentID, name, model.FileKindDir, nil)
+			if err != nil {
+				return nil, "", err
+			}
+			name = newName
+		} else {
+			switch conflict {
+			case ConflictSkip:
+				d := toFileDTO(existing)
+				return &d, "skip", nil
+			case ConflictOverwrite:
+				if err := s.store.Transaction(ctx, func(tx *repository.Store) error {
+					return s.uploads.moveToTrash(ctx, tx, userID, existing)
+				}); err != nil {
+					return nil, "", err
+				}
+			default:
+				newName, err := resolveAvailableName(ctx, s.store, userID, parentID, name, model.FileKindDir, nil)
+				if err != nil {
+					return nil, "", err
+				}
+				name = newName
+			}
+		}
+	}
+	folder, err := s.files.CreateFolder(ctx, userID, meta, CreateFolderInput{ParentID: parentID, Name: name})
+	if err != nil {
+		// 并发场景下同名文件夹已被创建：skip / overwrite 直接复用
+		if errors.Is(err, errs.ErrNameConflict) {
+			if conflict != ConflictRename {
+				if again, ferr := s.findChild(ctx, userID, parentID, name); ferr == nil && again != nil && again.Kind == model.FileKindDir {
+					d := toFileDTO(again)
+					return &d, "existing", nil
+				}
+			}
+			// 并发同名冲突且策略为 rename：再次解析可用名重试
+			if conflict == ConflictRename {
+				if alt, rerr := resolveAvailableName(ctx, s.store, userID, parentID, name, model.FileKindDir, nil); rerr == nil {
+					if f2, cerr := s.files.CreateFolder(ctx, userID, meta, CreateFolderInput{ParentID: parentID, Name: alt}); cerr == nil {
+						return f2, "created", nil
+					}
+				}
+			}
+		}
+		return nil, "", err
+	}
+	return folder, "created", nil
+}
+
+// importMountFolder 递归下载远端文件夹并保留目录结构保存到 VFS。
+// 顶层与内部同名条目按 conflict 处理；单个文件失败不会中断整个目录，结果中返回成功 / 跳过 / 失败计数与原因摘要。
+func (s *StorageService) importMountFolder(ctx context.Context, userID, policyID uint64, p *model.StoragePolicy, browser storage.MountBrowser, rel string, parentID uint64, conflict string, meta RequestMeta) (*MountTransferResult, error) {
+	conflict, err := normalizeConflict(conflict)
+	if err != nil {
+		return nil, err
+	}
+	name, err := cleanEntryName(path.Base(rel))
+	if err != nil {
+		return nil, validationError("远端文件夹名称非法: " + truncate(err.Error(), 120))
+	}
+	if _, err := s.files.resolveParent(ctx, s.store, userID, parentID); err != nil {
+		return nil, err
+	}
+	if checker, err := s.files.privacyChecker(ctx, userID); err != nil {
+		return nil, err
+	} else if checker != nil {
+		if err := checker.EnsureParent(ctx, parentID); err != nil {
+			return nil, err
+		}
+	}
+	stats := &folderImportStats{}
+	rootFolder, action, err := s.ensureImportFolder(ctx, userID, meta, parentID, name, conflict)
+	if err != nil {
+		return nil, err
+	}
+	if action == "skip" {
+		stats.skipped++
+	} else {
+		s.walkImportFolder(ctx, userID, policyID, meta, p, browser, rel, rootFolder.ID, conflict, stats, 1)
+	}
+	return &MountTransferResult{
+		PolicyID: policyID, Direction: "import", RemotePath: rel,
+		Name: rootFolder.Name, Size: stats.totalSize, IsDir: true, File: rootFolder,
+		ImportedCount: stats.imported, SkippedCount: stats.skipped,
+		FailedCount: stats.failed, Errors: stats.errors,
+	}, nil
+}
+
+// walkImportFolder 递归遍历远端目录并逐项导入到 VFS targetFolderID。
+func (s *StorageService) walkImportFolder(ctx context.Context, userID, policyID uint64, meta RequestMeta, p *model.StoragePolicy, browser storage.MountBrowser, relDir string, targetFolderID uint64, conflict string, stats *folderImportStats, depth int) {
+	if depth > maxImportFolderDepth {
+		stats.addError(fmt.Sprintf("目录层级超过 %d 层，已跳过更深内容", maxImportFolderDepth))
+		return
+	}
+	entries, err := browser.ListDir(ctx, relDir)
+	if err != nil {
+		stats.addError(fmt.Sprintf("读取远端目录 %s 失败: %s", relDir, truncate(err.Error(), 120)))
+		return
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return entries[i].Name < entries[j].Name
+	})
+	for _, e := range entries {
+		if stats.visited >= maxImportFolderEntries {
+			if !stats.aborted {
+				stats.aborted = true
+				stats.addError(fmt.Sprintf("文件夹条目数超过 %d 上限，已停止导入剩余内容", maxImportFolderEntries))
+			}
+			return
+		}
+		stats.visited++
+		remotePath := e.Path
+		if remotePath == "" {
+			if relDir == "" {
+				remotePath = e.Name
+			} else {
+				remotePath = relDir + "/" + e.Name
+			}
+		}
+		if e.IsDir {
+			subName, nerr := cleanEntryName(e.Name)
+			if nerr != nil {
+				stats.addError(fmt.Sprintf("跳过非法文件夹名 %q: %s", e.Name, truncate(nerr.Error(), 80)))
+				continue
+			}
+			folder, action, ferr := s.ensureImportFolder(ctx, userID, meta, targetFolderID, subName, conflict)
+			if ferr != nil {
+				stats.addError(fmt.Sprintf("创建文件夹 %s 失败: %s", subName, truncate(ferr.Error(), 120)))
+				continue
+			}
+			if action == "skip" {
+				stats.skipped++
+				continue
+			}
+			s.walkImportFolder(ctx, userID, policyID, meta, p, browser, remotePath, folder.ID, conflict, stats, depth+1)
+			continue
+		}
+		fileName, nerr := cleanEntryName(e.Name)
+		if nerr != nil {
+			stats.addError(fmt.Sprintf("跳过非法文件名 %q: %s", e.Name, truncate(nerr.Error(), 80)))
+			continue
+		}
+		if p.MaxFileSize > 0 && e.Size > p.MaxFileSize {
+			stats.addError(fmt.Sprintf("%s 超出该存储允许的单文件大小上限，已跳过", remotePath))
+			continue
+		}
+		// skip 策略：同名文件已存在时直接跳过（不下载、不占用配额）
+		if conflict == ConflictSkip {
+			existing, ferr := s.findChild(ctx, userID, targetFolderID, fileName)
+			if ferr != nil {
+				stats.addError(fmt.Sprintf("检查同名文件 %s 失败: %s", remotePath, truncate(ferr.Error(), 120)))
+				continue
+			}
+			if existing != nil {
+				stats.skipped++
+				continue
+			}
+		}
+		dto, ierr := s.importRemoteFile(ctx, userID, policyID, p, browser, remotePath, fileName, e.Size, targetFolderID, conflict, meta)
+		if ierr != nil {
+			stats.addError(fmt.Sprintf("导入 %s 失败: %s", remotePath, truncate(ierr.Error(), 140)))
+			continue
+		}
+		stats.imported++
+		stats.totalSize += dto.Size
+	}
 }
 
 // ExportFileToMount 把「全部文件」中的文件上传到挂载空间指定目录（支持 WebDAV / S3 / OpenList 挂载）。

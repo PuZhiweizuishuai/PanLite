@@ -90,7 +90,9 @@ function isBusy(item) {
             }"
           />
           <div class="min-w-0 flex-1">
-            <div class="truncate text-xs font-medium" :title="item.name">{{ item.name }}</div>
+            <div class="truncate text-xs font-medium" :title="item.relativePath || item.name">
+              {{ item.relativePath || item.name }}
+            </div>
             <div class="flex items-center gap-1 text-[11px] text-base-content/50">
               <span>{{
                 item.instant ? '秒传完成' : STATUS_LABEL[item.status] || item.status

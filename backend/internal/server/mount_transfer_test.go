@@ -32,12 +32,17 @@ func fakeRemoteWebDAV(t *testing.T, user, pass string) (*httptest.Server, string
 }
 
 type testMountTransferResult struct {
-	PolicyID   uint64      `json:"policy_id"`
-	Direction  string      `json:"direction"`
-	RemotePath string      `json:"remote_path"`
-	Name       string      `json:"name"`
-	Size       int64       `json:"size"`
-	File       testFileDTO `json:"file"`
+	PolicyID      uint64      `json:"policy_id"`
+	Direction     string      `json:"direction"`
+	RemotePath    string      `json:"remote_path"`
+	Name          string      `json:"name"`
+	Size          int64       `json:"size"`
+	IsDir         bool        `json:"is_dir"`
+	File          testFileDTO `json:"file"`
+	ImportedCount int         `json:"imported_count"`
+	SkippedCount  int         `json:"skipped_count"`
+	FailedCount   int         `json:"failed_count"`
+	Errors        []string    `json:"errors"`
 }
 
 func TestPersonalWebDAVMountAndCrossServerTransfer(t *testing.T) {
@@ -171,9 +176,15 @@ func TestPersonalWebDAVMountAndCrossServerTransfer(t *testing.T) {
 	if inFolder.File.ParentID != folder.ID {
 		t.Fatalf("导入目标文件夹不正确: %+v", inFolder.File)
 	}
-	rec, env = callAPI(t, h, http.MethodPost, base+"/import", map[string]any{"path": "docs"}, alice.AccessToken)
-	if rec.Code != http.StatusBadRequest || env.Code != 90001 {
-		t.Fatalf("导入文件夹应返回 400/90001: status=%d env=%+v", rec.Code, env)
+	// 导入文件夹：递归下载 docs 目录（含 notes.md）
+	rec, env = callAPI(t, h, http.MethodPost, base+"/import", map[string]any{
+		"path": "docs", "parent_id": folder.ID, "conflict": "rename",
+	}, alice.AccessToken)
+	expectOK(t, rec, env)
+	folderRes := mustData[testMountTransferResult](t, env)
+	if !folderRes.IsDir || folderRes.File.Kind != "dir" || folderRes.File.ParentID != folder.ID ||
+		folderRes.Name != "docs" || folderRes.ImportedCount != 1 || folderRes.FailedCount != 0 || folderRes.Size != int64(len(remoteNote)) {
+		t.Fatalf("导入文件夹结果异常: %+v", folderRes)
 	}
 	rec, env = callAPI(t, h, http.MethodPost, base+"/import", map[string]any{"path": "../secret.txt"}, alice.AccessToken)
 	if rec.Code != http.StatusBadRequest || env.Code != 90001 {
@@ -373,6 +384,196 @@ func TestGlobalWebDAVPool(t *testing.T) {
 	rec, env = callAPI(t, h, http.MethodDelete, poolBase, nil, admin.AccessToken)
 	if rec.Code == http.StatusOK {
 		t.Fatalf("存在文件引用的 WebDAV 系统池不应被删除: env=%+v", env)
+	}
+}
+
+// TestMountFolderImportRecursive 覆盖挂载空间文件夹递归保存到「全部文件」：
+// 保留多层目录结构与空文件夹、文件内容正确；同名冲突 rename / skip（合并+跳过同名）/ overwrite（覆盖同名文件、合并目录）。
+func TestMountFolderImportRecursive(t *testing.T) {
+	_, h, alice := newFileTestEnv(t, nil)
+	remote, remoteRoot := fakeRemoteWebDAV(t, "alice", "dav-pass")
+	baseDir := filepath.Join(remoteRoot, "webdav", "remote")
+	seed := map[string]string{
+		"album/cover.txt":           "cover data",
+		"album/2026/spring/note.md": "# spring",
+		"album/2026/spring/a.txt":   "alpha",
+		"album/2026/summer/b.txt":   "beta",
+	}
+	// 构造目录与文件：空目录单独创建
+	for rel := range seed {
+		full := filepath.Join(baseDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(full, []byte(seed[rel]), 0o644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(baseDir, "album", "emptydir"), 0o755); err != nil {
+		t.Fatalf("mkdir empty: %v", err)
+	}
+
+	rec, env := callAPI(t, h, http.MethodPost, "/api/v1/storages", map[string]any{
+		"name": "文件夹测试 WebDAV", "driver": "webdav",
+		"config": map[string]any{"base_url": remote.URL + "/webdav", "username": "alice", "password": "dav-pass", "mount_path": "/remote"},
+	}, alice.AccessToken)
+	expectOK(t, rec, env)
+	policy := mustData[mountTestPolicy](t, env)
+	base := "/api/v1/storages/" + uintToStr(policy.ID)
+
+	// 1) 递归导入 album 到根目录
+	rec, env = callAPI(t, h, http.MethodPost, base+"/import", map[string]any{
+		"path": "album", "parent_id": 0, "conflict": "rename",
+	}, alice.AccessToken)
+	expectOK(t, rec, env)
+	res := mustData[testMountTransferResult](t, env)
+	if !res.IsDir || res.File.Kind != "dir" || res.Name != "album" || res.File.ParentID != 0 {
+		t.Fatalf("文件夹导入顶层结果异常: %+v", res)
+	}
+	// seed 中 4 个文件（cover.txt / 2026/spring/note.md / a.txt / summer/b.txt）+ 空目录 emptydir
+	if res.ImportedCount != 4 || res.FailedCount != 0 || res.SkippedCount != 0 {
+		t.Fatalf("文件夹导入计数异常: %+v", res)
+	}
+
+	// 校验目录结构与文件内容：album/2026/spring/note.md
+	rootList := listTestFiles(t, h, alice.AccessToken, "?parent_id=0")
+	var albumID uint64
+	for _, it := range rootList.Items {
+		if it.Name == "album" && it.Kind == "dir" {
+			albumID = it.ID
+		}
+	}
+	if albumID == 0 {
+		t.Fatalf("未在根目录找到 album 文件夹: %+v", rootList.Items)
+	}
+	albumList := listTestFiles(t, h, alice.AccessToken, "?parent_id="+uintToStr(albumID))
+	byName := map[string]testFileDTO{}
+	for _, it := range albumList.Items {
+		byName[it.Name] = it
+	}
+	for _, want := range []string{"cover.txt", "2026", "emptydir"} {
+		if _, ok := byName[want]; !ok {
+			t.Fatalf("album 下缺少 %s: %+v", want, albumList.Items)
+		}
+	}
+	if byName["2026"].Kind != "dir" || byName["emptydir"].Kind != "dir" {
+		t.Fatalf("album 子目录类型异常: %+v", byName)
+	}
+	// 深层路径 album/2026/spring/note.md 内容正确
+	y2026 := listTestFiles(t, h, alice.AccessToken, "?parent_id="+uintToStr(byName["2026"].ID))
+	var springID uint64
+	var summerID uint64
+	for _, it := range y2026.Items {
+		if it.Name == "spring" {
+			springID = it.ID
+		}
+		if it.Name == "summer" {
+			summerID = it.ID
+		}
+	}
+	if springID == 0 || summerID == 0 {
+		t.Fatalf("2026 下缺少 spring/summer: %+v", y2026.Items)
+	}
+	springList := listTestFiles(t, h, alice.AccessToken, "?parent_id="+uintToStr(springID))
+	var noteID uint64
+	for _, it := range springList.Items {
+		if it.Name == "note.md" {
+			noteID = it.ID
+		}
+	}
+	if noteID == 0 {
+		t.Fatalf("spring 下缺少 note.md: %+v", springList.Items)
+	}
+	rec, env = callAPI(t, h, http.MethodGet, "/api/v1/files/"+uintToStr(noteID)+"/content", nil, alice.AccessToken)
+	expectOK(t, rec, env)
+	if c := mustData[mountTestContent](t, env); c.Content != "# spring" {
+		t.Fatalf("深层文件内容不一致: %q", c.Content)
+	}
+	summerList := listTestFiles(t, h, alice.AccessToken, "?parent_id="+uintToStr(summerID))
+	if len(summerList.Items) != 1 || summerList.Items[0].Name != "b.txt" {
+		t.Fatalf("summer 目录内容异常: %+v", summerList.Items)
+	}
+
+	// 2) 远端删除一个已有文件后新增一个文件，用 skip 再次导入同一文件夹：合并到既有 album（同名文件夹复用），
+	//    已有同名文件跳过、新文件导入
+	if err := os.WriteFile(filepath.Join(baseDir, "album", "new.txt"), []byte("new file"), 0o644); err != nil {
+		t.Fatalf("write new: %v", err)
+	}
+	rec, env = callAPI(t, h, http.MethodPost, base+"/import", map[string]any{
+		"path": "album", "conflict": "skip",
+	}, alice.AccessToken)
+	expectOK(t, rec, env)
+	skipRes := mustData[testMountTransferResult](t, env)
+	if skipRes.Name != "album" || skipRes.File.ID != albumID {
+		t.Fatalf("skip 冲突应复用已有同名文件夹: %+v", skipRes)
+	}
+	if skipRes.ImportedCount != 1 || skipRes.SkippedCount < 4 || skipRes.FailedCount != 0 {
+		t.Fatalf("skip 合并导入计数异常: %+v", skipRes)
+	}
+	albumList2 := listTestFiles(t, h, alice.AccessToken, "?parent_id="+uintToStr(albumID))
+	foundNew := false
+	for _, it := range albumList2.Items {
+		if it.Name == "new.txt" {
+			foundNew = true
+		}
+	}
+	if !foundNew || len(albumList2.Items) != 4 {
+		t.Fatalf("skip 合并后 album 内容异常（应为 4 项含 new.txt）: %+v", albumList2.Items)
+	}
+
+	// 3) 远端修改 cover.txt 内容，用 overwrite 导入：同名文件被覆盖（新元数据 + 新内容），目录复用
+	if err := os.WriteFile(filepath.Join(baseDir, "album", "cover.txt"), []byte("cover v2"), 0o644); err != nil {
+		t.Fatalf("update cover: %v", err)
+	}
+	rec, env = callAPI(t, h, http.MethodPost, base+"/import", map[string]any{
+		"path": "album", "conflict": "overwrite",
+	}, alice.AccessToken)
+	expectOK(t, rec, env)
+	owRes := mustData[testMountTransferResult](t, env)
+	if owRes.File.ID != albumID || owRes.FailedCount != 0 {
+		t.Fatalf("overwrite 导入应复用目录且无失败: %+v", owRes)
+	}
+	albumList3 := listTestFiles(t, h, alice.AccessToken, "?parent_id="+uintToStr(albumID))
+	var coverID uint64
+	for _, it := range albumList3.Items {
+		if it.Name == "cover.txt" {
+			coverID = it.ID
+		}
+	}
+	if coverID == 0 {
+		t.Fatalf("overwrite 后缺少 cover.txt: %+v", albumList3.Items)
+	}
+	rec, env = callAPI(t, h, http.MethodGet, "/api/v1/files/"+uintToStr(coverID)+"/content", nil, alice.AccessToken)
+	expectOK(t, rec, env)
+	if c := mustData[mountTestContent](t, env); c.Content != "cover v2" {
+		t.Fatalf("overwrite 后 cover.txt 内容未更新: %q", c.Content)
+	}
+
+	// 4) rename 冲突：顶层同级已有同名文件夹，自动新建带序号文件夹
+	rec, env = callAPI(t, h, http.MethodPost, base+"/import", map[string]any{
+		"path": "album", "conflict": "rename",
+	}, alice.AccessToken)
+	expectOK(t, rec, env)
+	renameRes := mustData[testMountTransferResult](t, env)
+	if renameRes.Name == "album" || renameRes.File.ID == albumID || !strings.Contains(renameRes.Name, "album") {
+		t.Fatalf("rename 顶层文件夹冲突结果异常: %+v", renameRes)
+	}
+	if renameRes.ImportedCount != 5 {
+		t.Fatalf("rename 新建文件夹应重新导入全部 5 个文件: %+v", renameRes)
+	}
+	// 5) 整个文件夹跳过：顶层同名且为文件时 skip 不下载
+	if err := os.WriteFile(filepath.Join(baseDir, "single.txt"), []byte("single"), 0o644); err != nil {
+		t.Fatalf("write single: %v", err)
+	}
+	uploadTestFile(t, h, alice.AccessToken, 0, "single.txt", []byte("local single"))
+	rec, env = callAPI(t, h, http.MethodPost, base+"/import", map[string]any{
+		"path": "single.txt", "conflict": "skip",
+	}, alice.AccessToken)
+	expectOK(t, rec, env)
+	// 6) 非法路径仍拒绝
+	rec, env = callAPI(t, h, http.MethodPost, base+"/import", map[string]any{"path": "../x"}, alice.AccessToken)
+	if rec.Code != http.StatusBadRequest || env.Code != 90001 {
+		t.Fatalf("非法路径应返回 400/90001: status=%d env=%+v", rec.Code, env)
 	}
 }
 

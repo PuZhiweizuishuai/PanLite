@@ -12,9 +12,11 @@ import { useToastStore } from '@/stores/toast'
 const MAX_CONCURRENT = 2
 const HASH_LIMIT = 512 * 1024 * 1024 // 超过 512MB 跳过本地秒传摘要（后端合并时仍会计算 SHA-256）
 const PART_TIMEOUT = 0
+const ERR_NAME_CONFLICT = 30003 // 后端同名冲突错误码
 
 function sessionKey(item) {
-  return `panlite-upload:${item.parentId}:${item.name}:${item.size}:${item.file?.lastModified || 0}`
+  const name = item.relativePath || item.name
+  return `panlite-upload:${item.parentId}:${name}:${item.size}:${item.file?.lastModified || 0}`
 }
 
 function loadSavedSession(item) {
@@ -67,6 +69,7 @@ export const useUploadStore = defineStore('upload', () => {
   const active = ref(0)
   const panelOpen = ref(false)
   const lastCompletedAt = ref(0)
+  const foldersChangedAt = ref(0)
   let seq = 0
 
   const pendingCount = computed(() => items.value.filter((it) => it.status === 'queued').length)
@@ -77,34 +80,119 @@ export const useUploadStore = defineStore('upload', () => {
   )
   const visible = computed(() => items.value.length > 0)
 
+  function createItem(file, parentId, extra = {}) {
+    seq += 1
+    return {
+      uid: `up-${Date.now()}-${seq}`,
+      file,
+      name: file.name,
+      size: file.size,
+      parentId,
+      status: 'queued',
+      progress: 0,
+      uploadedBytes: 0,
+      uploaded: [],
+      sessionId: '',
+      chunkSize: 0,
+      totalChunks: 0,
+      conflict: 'rename',
+      error: '',
+      paused: false,
+      canceled: false,
+      attempts: 0,
+      instant: false,
+      ...extra,
+    }
+  }
+
   function enqueueFiles(fileList, parentId = 0) {
     const files = Array.from(fileList || [])
     if (!files.length) return
     for (const file of files) {
-      seq += 1
-      items.value.push({
-        uid: `up-${Date.now()}-${seq}`,
-        file,
-        name: file.name,
-        size: file.size,
-        parentId,
-        status: 'queued',
-        progress: 0,
-        uploadedBytes: 0,
-        uploaded: [],
-        sessionId: '',
-        chunkSize: 0,
-        totalChunks: 0,
-        conflict: 'rename',
-        error: '',
-        paused: false,
-        canceled: false,
-        attempts: 0,
-        instant: false,
-      })
+      items.value.push(createItem(file, parentId))
     }
     panelOpen.value = true
     pump()
+  }
+
+  /**
+   * 文件夹上传：按 webkitRelativePath 保留目录结构。
+   * 各文件任务入队时携带 dirPath（如「照片/2024」）与共享的 folderBatch，
+   * 真正上传前按父目录优先顺序懒创建 / 复用远端文件夹（已存在同名文件夹则合并其中）。
+   */
+  function enqueueFolder(fileList, parentId = 0) {
+    const files = Array.from(fileList || [])
+    if (!files.length) return 0
+    const batch = { rootId: parentId, cache: new Map() }
+    for (const file of files) {
+      const rel = String(file.webkitRelativePath || file.name || '').replace(/\\/g, '/')
+      const parts = rel.split('/').filter(Boolean)
+      const dirPath = parts.length > 1 ? parts.slice(0, -1).join('/') : ''
+      items.value.push(
+        createItem(file, parentId, {
+          relativePath: rel,
+          dirPath,
+          folderBatch: batch,
+        }),
+      )
+    }
+    panelOpen.value = true
+    pump()
+    return files.length
+  }
+
+  async function findExistingFolder(parentId, name) {
+    const res = await filesApi.listFiles({
+      parent_id: parentId || undefined,
+      keyword: name,
+      page: 1,
+      page_size: 100,
+    })
+    const hit = (res?.items || []).find((it) => it.kind === 'dir' && it.name === name)
+    return hit || null
+  }
+
+  // 同名文件夹已存在则复用（合并上传）；同名普通文件占用则追加序号新建文件夹
+  async function ensureFolder(parentId, name) {
+    try {
+      const folder = await filesApi.createFolder(parentId, name)
+      foldersChangedAt.value = Date.now()
+      return folder.id
+    } catch (err) {
+      if (err?.code !== ERR_NAME_CONFLICT) throw err
+    }
+    const existing = await findExistingFolder(parentId, name)
+    if (existing) return existing.id
+    for (let i = 1; i <= 50; i += 1) {
+      const candidate = `${name} (${i})`
+      try {
+        const folder = await filesApi.createFolder(parentId, candidate)
+        foldersChangedAt.value = Date.now()
+        return folder.id
+      } catch (err) {
+        if (err?.code !== ERR_NAME_CONFLICT) throw err
+      }
+    }
+    throw new Error(`同名文件过多，无法创建文件夹：${name}`)
+  }
+
+  // 解析相对目录路径 → 远端文件夹 id（同一批次共享缓存与进行中的创建请求）
+  function resolveFolderPath(batch, dirPath) {
+    if (!dirPath) return Promise.resolve(batch.rootId)
+    if (batch.cache.has(dirPath)) return batch.cache.get(dirPath)
+    const promise = (async () => {
+      const idx = dirPath.lastIndexOf('/')
+      const parentPath = idx >= 0 ? dirPath.slice(0, idx) : ''
+      const name = idx >= 0 ? dirPath.slice(idx + 1) : dirPath
+      const parentId = await resolveFolderPath(batch, parentPath)
+      return ensureFolder(parentId, name)
+    })()
+    batch.cache.set(dirPath, promise)
+    promise.catch(() => {
+      // 创建失败不缓存，便于重试
+      if (batch.cache.get(dirPath) === promise) batch.cache.delete(dirPath)
+    })
+    return promise
   }
 
   function pump() {
@@ -130,6 +218,12 @@ export const useUploadStore = defineStore('upload', () => {
 
   async function prepareSession(item) {
     const file = item.file
+
+    // 文件夹上传：先确保目标目录链存在，得到当前文件的真实 parentId
+    if (item.dirPath && item.folderBatch) {
+      item.status = 'initing'
+      item.parentId = await resolveFolderPath(item.folderBatch, item.dirPath)
+    }
 
     // 1. 尝试恢复刷新前遗留的服务端会话（同一文件重新拖入即可续传）
     if (!item.sessionId) {
@@ -340,7 +434,9 @@ export const useUploadStore = defineStore('upload', () => {
     visible,
     panelOpen,
     lastCompletedAt,
+    foldersChangedAt,
     enqueueFiles,
+    enqueueFolder,
     pause,
     resume,
     cancel,
