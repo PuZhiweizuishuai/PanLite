@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import {
   Archive,
   ArrowDown,
+  ArrowDownUp,
   ArrowLeft,
   ArrowUp,
   Calendar,
@@ -172,6 +173,7 @@ const ICONS = {
   external: ExternalLink,
   'arrow-up': ArrowUp,
   'arrow-down': ArrowDown,
+  transfer: ArrowDownUp,
   pin: Pin,
   link: Link,
   paperclip: Paperclip,

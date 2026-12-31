@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useQuotaStore } from '@/stores/quota'
 import { useUploadStore } from '@/stores/upload'
+import { useTransfersStore } from '@/stores/transfers'
 import { formatBytes } from '@/utils/format'
 import Icon from '@/components/common/Icon.vue'
 
@@ -12,6 +13,7 @@ import Icon from '@/components/common/Icon.vue'
  */
 const quota = useQuotaStore()
 const upload = useUploadStore()
+const transfers = useTransfersStore()
 const route = useRoute()
 
 const progressClass = computed(() => {
@@ -52,6 +54,13 @@ watch(
 )
 watch(
   () => upload.lastCompletedAt,
+  (value) => {
+    if (value) refreshQuota()
+  },
+)
+// 挂载空间后台导入完成同样占用配额，同步刷新空间进度
+watch(
+  () => transfers.lastCompletedAt,
   (value) => {
     if (value) refreshQuota()
   },

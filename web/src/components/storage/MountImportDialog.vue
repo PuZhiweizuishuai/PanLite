@@ -8,6 +8,7 @@ import { formatBytes } from '@/utils/format'
 /**
  * 「保存到我的文件」对话框：把挂载空间远端文件 / 文件夹导入「全部文件」VFS。
  * 选择目标文件夹（懒加载树，可选根目录）+ 同名冲突策略（重命名 / 覆盖 / 跳过；文件夹按递归规则处理）。
+ * 点击保存后入队服务端后台传输任务立即返回，进度在右上角「传输列表」查看，无需停留在页面等待。
  */
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -138,6 +139,13 @@ function onConfirm() {
         </div>
       </div>
 
+      <p class="mt-3 flex items-start gap-1.5 rounded-box bg-info/10 px-2.5 py-2 text-xs leading-relaxed text-base-content/70">
+        <Icon name="transfer" :size="14" class="mt-0.5 shrink-0 text-info" />
+        <span>
+          点击保存后将在后台传输，大文件也无需等待：可随时在右上角「传输列表」查看进度、取消或重试，完成后自动通知。
+        </span>
+      </p>
+
       <div class="modal-action">
         <button
           class="btn btn-ghost btn-sm"
@@ -155,7 +163,7 @@ function onConfirm() {
         >
           <span v-if="loading" class="loading loading-spinner loading-xs"></span>
           <Icon v-else name="download" :size="14" />
-          {{ loading ? '正在保存…' : '保存到此文件夹' }}
+          {{ loading ? '正在加入…' : '后台保存到此文件夹' }}
         </button>
       </div>
     </div>

@@ -11,6 +11,7 @@ import MountFilePickerDialog from '@/components/storage/MountFilePickerDialog.vu
 import { useStoragesStore } from '@/stores/storages'
 import { useFilesStore } from '@/stores/files'
 import { useToastStore } from '@/stores/toast'
+import { useTransfersStore } from '@/stores/transfers'
 import { fileTypeLabel } from '@/utils/fileType'
 import { formatBytes, formatDateTime } from '@/utils/format'
 
@@ -26,6 +27,7 @@ const router = useRouter()
 const storages = useStoragesStore()
 const filesStore = useFilesStore()
 const toast = useToastStore()
+const transfers = useTransfersStore()
 
 /** 视图模式与「全部文件」共用同一持久化偏好（list / grid），网格视图只显示类型图标、不加载原图 / 缩略图 / 视频封面。 */
 const viewMode = computed(() => (filesStore.viewMode === 'grid' ? 'grid' : 'list'))
@@ -281,44 +283,29 @@ function clearUploadRecords() {
   uploadDir.value = ''
 }
 
-/** 打开「保存到我的文件」对话框（将远端文件下载并保存到「全部文件」VFS）。 */
-/** 打开「保存到我的文件」对话框（将远端文件 / 文件夹下载并保存到「全部文件」VFS）。 */
+/** 打开「保存到我的文件」对话框（将远端文件 / 文件夹后台下载并保存到「全部文件」VFS）。 */
 function openImportDialog(entry) {
   if (!entry || importing.value) return
   importDialog.value = { open: true, entry }
 }
 
+/**
+ * 确认保存：入队服务端后台传输任务后立即返回（大文件无需停留在页面等待），
+ * 提示用户到右上角「传输列表」查看进度，并自动展开下载任务分栏。
+ */
 async function confirmImport({ parent_id, conflict }) {
   const entry = importDialog.value.entry
   if (!entry || importing.value) return
   importing.value = true
   try {
-    const res = await importMountFile(policyId.value, {
+    await importMountFile(policyId.value, {
       path: entry.path,
       parent_id: parent_id || 0,
       conflict,
     })
-    if (entry.kind === 'dir' || res?.is_dir) {
-      const imported = Number(res?.imported_count || 0)
-      const skipped = Number(res?.skipped_count || 0)
-      const failed = Number(res?.failed_count || 0)
-      const parts = [`成功 ${imported} 个文件`]
-      if (skipped) parts.push(`跳过 ${skipped} 项`)
-      if (failed) parts.push(`失败 ${failed} 项`)
-      const name = res?.name || entry.name
-      if (imported === 0 && failed > 0) {
-        const detail = res?.errors?.[0] ? `（${res.errors[0]}）` : ''
-        toast.error(`保存文件夹「${name}」失败：${parts.join('，')}${detail}`)
-      } else if (failed > 0) {
-        const detail = res?.errors?.[0] ? `，如：${res.errors[0]}` : ''
-        toast.info(`已保存文件夹「${name}」到「全部文件」：${parts.join('，')}${detail}`)
-      } else {
-        toast.success(`已保存文件夹「${name}」到「全部文件」：${parts.join('，')}`)
-      }
-    } else {
-      toast.success(`已保存到「全部文件」：${res?.name || entry.name}`)
-    }
+    toast.info(`已加入后台传输：${entry.name}，可在右上角「传输列表」查看进度`)
     importDialog.value = { open: false, entry: null }
+    transfers.openPanel('download')
   } catch (err) {
     toast.error(err?.message || '保存到我的文件失败')
   } finally {
@@ -331,18 +318,22 @@ function openExportDialog() {
   exportDialogOpen.value = true
 }
 
-/** 将「全部文件」中选中的文件上传到当前挂载目录（保持原文件名，不覆盖同名文件）。 */
+/**
+ * 将「全部文件」中选中的文件上传到当前挂载目录（保持原文件名，不覆盖同名文件）：
+ * 入队服务端后台传输任务后立即返回，进度在右上角「传输列表」上传任务分栏查看；
+ * 导出完成后由 transfers.exportsChanged 联动刷新当前挂载目录。
+ */
 async function confirmExport(file) {
   if (!file || exporting.value) return
   exporting.value = true
   try {
-    const res = await exportMountFile(policyId.value, {
+    await exportMountFile(policyId.value, {
       file_id: file.id,
       path: currentPath.value,
     })
-    toast.success(`已上传到当前挂载目录：${res?.remote_path || res?.name || file.name}`)
+    toast.info(`已加入后台传输：${file.name}，可在右上角「传输列表」查看进度`)
     exportDialogOpen.value = false
-    load()
+    transfers.openPanel('upload')
   } catch (err) {
     toast.error(err?.message || '上传到挂载空间失败')
   } finally {
@@ -372,6 +363,14 @@ watch(
     load()
   },
   { immediate: true },
+)
+
+// 后台导出任务完成且目标为当前挂载空间时，刷新远端目录列表
+watch(
+  () => transfers.exportsChanged.at,
+  () => {
+    if (transfers.exportsChanged.policyId === policyId.value) load()
+  },
 )
 
 onMounted(() => {

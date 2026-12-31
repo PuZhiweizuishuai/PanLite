@@ -73,6 +73,53 @@ type SaveStreamInput struct {
 	Conflict    string
 	AuditAction string
 	AuditExtra  map[string]any
+	// Progress 可选进度回调：参数为已从输入流累计读取的字节数（用于后台传输任务实时进度）。
+	Progress func(read int64)
+}
+
+// MountTransferProgress 描述一次挂载互传的实时进度（供传输列表展示）。
+type MountTransferProgress struct {
+	IsDir       bool   // 是否文件夹导入
+	CurrentFile string // 正在传输的文件名
+	CurrentRead int64  // 当前文件已传输字节
+	CurrentSize int64  // 当前文件总字节（0 = 未知）
+	TotalRead   int64  // 累计传输字节（文件夹 = 已完成文件累计 + 当前文件已传输）
+	Imported    int    // 文件夹导入：已成功文件数
+	Skipped     int    // 文件夹导入：已跳过条目数
+	Failed      int    // 文件夹导入：已失败条目数
+}
+
+// MountProgressFunc 是挂载互传进度回调（nil 表示不需要进度）。
+type MountProgressFunc func(MountTransferProgress)
+
+func firstMountProgress(fns []MountProgressFunc) MountProgressFunc {
+	if len(fns) > 0 {
+		return fns[0]
+	}
+	return nil
+}
+
+// progressReader 包装输入流：每次 Read 后回调累计字节数，并感知 context 取消
+// （远端 / 本地驱动不感知 ctx 时也能在下一个数据块及时中断传输）。
+type progressReader struct {
+	ctx  context.Context
+	r    io.Reader
+	read int64
+	cb   func(int64)
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	if err := p.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.read += int64(n)
+		if p.cb != nil {
+			p.cb(p.read)
+		}
+	}
+	return n, err
 }
 
 // SaveStream 将任意输入流保存为「全部文件」中的新文件（服务端落盘，用于挂载空间导入等场景）。
@@ -124,6 +171,9 @@ func (u *UploadService) SaveStream(ctx context.Context, userID uint64, meta Requ
 	if u.cfg != nil && u.cfg.Upload.MaxFileSizeGB > 0 {
 		hardLimit = int64(u.cfg.Upload.MaxFileSizeGB) << 30
 		reader = io.LimitReader(r, hardLimit+1)
+	}
+	if in.Progress != nil {
+		reader = &progressReader{ctx: ctx, r: reader, cb: in.Progress}
 	}
 	hasher := sha256.New()
 	written, copyErr := io.Copy(io.MultiWriter(tmp, hasher), reader)
@@ -309,7 +359,9 @@ func (u *UploadService) SaveStream(ctx context.Context, userID uint64, meta Requ
 // ImportMountPath 把挂载空间中的远端路径（文件或文件夹）下载并保存到「全部文件」VFS
 // （支持 WebDAV / S3 / OpenList 挂载）。目标目录 parentID=0 表示「全部文件」根目录；
 // 文件夹递归导入并保留目录结构，conflict 支持 rename（默认）/ overwrite / skip。
-func (s *StorageService) ImportMountPath(ctx context.Context, userID, policyID uint64, rawPath string, parentID uint64, conflict string, meta RequestMeta) (*MountTransferResult, error) {
+// 可选 progress 回调用于后台传输任务实时上报进度。
+func (s *StorageService) ImportMountPath(ctx context.Context, userID, policyID uint64, rawPath string, parentID uint64, conflict string, meta RequestMeta, progress ...MountProgressFunc) (*MountTransferResult, error) {
+	reporter := firstMountProgress(progress)
 	if s.uploads == nil {
 		return nil, errs.Wrap(errs.CodeInternal, http.StatusInternalServerError, "上传服务未初始化", errors.New("upload service not configured"))
 	}
@@ -329,9 +381,16 @@ func (s *StorageService) ImportMountPath(ctx context.Context, userID, policyID u
 		return nil, mountStorageError(err)
 	}
 	if info.IsDir {
-		return s.importMountFolder(ctx, userID, policyID, p, browser, rel, parentID, conflict, meta)
+		return s.importMountFolder(ctx, userID, policyID, p, browser, rel, parentID, conflict, meta, reporter)
 	}
-	dto, err := s.importRemoteFile(ctx, userID, policyID, p, browser, rel, path.Base(rel), info.Size, parentID, conflict, meta)
+	name := path.Base(rel)
+	var onRead func(int64)
+	if reporter != nil {
+		onRead = func(n int64) {
+			reporter(MountTransferProgress{CurrentFile: name, CurrentRead: n, CurrentSize: info.Size, TotalRead: n})
+		}
+	}
+	dto, err := s.importRemoteFile(ctx, userID, policyID, p, browser, rel, name, info.Size, parentID, conflict, meta, onRead)
 	if err != nil {
 		return nil, err
 	}
@@ -341,8 +400,8 @@ func (s *StorageService) ImportMountPath(ctx context.Context, userID, policyID u
 	}, nil
 }
 
-// importRemoteFile 下载单个远端文件并写入 VFS（校验单文件上限）。
-func (s *StorageService) importRemoteFile(ctx context.Context, userID, policyID uint64, p *model.StoragePolicy, browser storage.MountBrowser, remotePath, name string, sizeHint int64, parentID uint64, conflict string, meta RequestMeta) (*FileDTO, error) {
+// importRemoteFile 下载单个远端文件并写入 VFS（校验单文件上限）；onRead 可选上报已读字节。
+func (s *StorageService) importRemoteFile(ctx context.Context, userID, policyID uint64, p *model.StoragePolicy, browser storage.MountBrowser, remotePath, name string, sizeHint int64, parentID uint64, conflict string, meta RequestMeta, onRead func(int64)) (*FileDTO, error) {
 	if p.MaxFileSize > 0 && sizeHint > p.MaxFileSize {
 		return nil, errs.New(errs.CodeFileTooLarge, http.StatusRequestEntityTooLarge,
 			fmt.Sprintf("文件超出该存储允许的单文件大小上限（%d 字节）", p.MaxFileSize))
@@ -358,6 +417,7 @@ func (s *StorageService) importRemoteFile(ctx context.Context, userID, policyID 
 		Conflict:    conflict,
 		AuditAction: "file.import_mount",
 		AuditExtra:  map[string]any{"policy_id": policyID, "remote_path": remotePath},
+		Progress:    onRead,
 	})
 }
 
@@ -450,7 +510,7 @@ func (s *StorageService) ensureImportFolder(ctx context.Context, userID uint64, 
 
 // importMountFolder 递归下载远端文件夹并保留目录结构保存到 VFS。
 // 顶层与内部同名条目按 conflict 处理；单个文件失败不会中断整个目录，结果中返回成功 / 跳过 / 失败计数与原因摘要。
-func (s *StorageService) importMountFolder(ctx context.Context, userID, policyID uint64, p *model.StoragePolicy, browser storage.MountBrowser, rel string, parentID uint64, conflict string, meta RequestMeta) (*MountTransferResult, error) {
+func (s *StorageService) importMountFolder(ctx context.Context, userID, policyID uint64, p *model.StoragePolicy, browser storage.MountBrowser, rel string, parentID uint64, conflict string, meta RequestMeta, reporter MountProgressFunc) (*MountTransferResult, error) {
 	conflict, err := normalizeConflict(conflict)
 	if err != nil {
 		return nil, err
@@ -477,8 +537,9 @@ func (s *StorageService) importMountFolder(ctx context.Context, userID, policyID
 	if action == "skip" {
 		stats.skipped++
 	} else {
-		s.walkImportFolder(ctx, userID, policyID, meta, p, browser, rel, rootFolder.ID, conflict, stats, 1)
+		s.walkImportFolder(ctx, userID, policyID, meta, p, browser, rel, rootFolder.ID, conflict, stats, 1, reporter)
 	}
+	reportFolderStats(reporter, stats, "")
 	return &MountTransferResult{
 		PolicyID: policyID, Direction: "import", RemotePath: rel,
 		Name: rootFolder.Name, Size: stats.totalSize, IsDir: true, File: rootFolder,
@@ -487,8 +548,19 @@ func (s *StorageService) importMountFolder(ctx context.Context, userID, policyID
 	}, nil
 }
 
+// reportFolderStats 上报文件夹导入的阶段性统计（reporter 为 nil 时无操作）。
+func reportFolderStats(reporter MountProgressFunc, stats *folderImportStats, current string) {
+	if reporter == nil {
+		return
+	}
+	reporter(MountTransferProgress{
+		IsDir: true, CurrentFile: current, TotalRead: stats.totalSize,
+		Imported: stats.imported, Skipped: stats.skipped, Failed: stats.failed,
+	})
+}
+
 // walkImportFolder 递归遍历远端目录并逐项导入到 VFS targetFolderID。
-func (s *StorageService) walkImportFolder(ctx context.Context, userID, policyID uint64, meta RequestMeta, p *model.StoragePolicy, browser storage.MountBrowser, relDir string, targetFolderID uint64, conflict string, stats *folderImportStats, depth int) {
+func (s *StorageService) walkImportFolder(ctx context.Context, userID, policyID uint64, meta RequestMeta, p *model.StoragePolicy, browser storage.MountBrowser, relDir string, targetFolderID uint64, conflict string, stats *folderImportStats, depth int, reporter MountProgressFunc) {
 	if depth > maxImportFolderDepth {
 		stats.addError(fmt.Sprintf("目录层级超过 %d 层，已跳过更深内容", maxImportFolderDepth))
 		return
@@ -505,6 +577,10 @@ func (s *StorageService) walkImportFolder(ctx context.Context, userID, policyID 
 		return entries[i].Name < entries[j].Name
 	})
 	for _, e := range entries {
+		// 后台任务被取消 / 进程退出时及时停止遍历
+		if ctx.Err() != nil {
+			return
+		}
 		if stats.visited >= maxImportFolderEntries {
 			if !stats.aborted {
 				stats.aborted = true
@@ -536,7 +612,7 @@ func (s *StorageService) walkImportFolder(ctx context.Context, userID, policyID 
 				stats.skipped++
 				continue
 			}
-			s.walkImportFolder(ctx, userID, policyID, meta, p, browser, remotePath, folder.ID, conflict, stats, depth+1)
+			s.walkImportFolder(ctx, userID, policyID, meta, p, browser, remotePath, folder.ID, conflict, stats, depth+1, reporter)
 			continue
 		}
 		fileName, nerr := cleanEntryName(e.Name)
@@ -557,22 +633,37 @@ func (s *StorageService) walkImportFolder(ctx context.Context, userID, policyID 
 			}
 			if existing != nil {
 				stats.skipped++
+				reportFolderStats(reporter, stats, "")
 				continue
 			}
 		}
-		dto, ierr := s.importRemoteFile(ctx, userID, policyID, p, browser, remotePath, fileName, e.Size, targetFolderID, conflict, meta)
+		var onRead func(int64)
+		if reporter != nil {
+			onRead = func(n int64) {
+				reporter(MountTransferProgress{
+					IsDir: true, CurrentFile: fileName, CurrentRead: n, CurrentSize: e.Size,
+					TotalRead: stats.totalSize + n,
+					Imported:  stats.imported, Skipped: stats.skipped, Failed: stats.failed,
+				})
+			}
+		}
+		dto, ierr := s.importRemoteFile(ctx, userID, policyID, p, browser, remotePath, fileName, e.Size, targetFolderID, conflict, meta, onRead)
 		if ierr != nil {
 			stats.addError(fmt.Sprintf("导入 %s 失败: %s", remotePath, truncate(ierr.Error(), 140)))
+			reportFolderStats(reporter, stats, "")
 			continue
 		}
 		stats.imported++
 		stats.totalSize += dto.Size
+		reportFolderStats(reporter, stats, "")
 	}
 }
 
 // ExportFileToMount 把「全部文件」中的文件上传到挂载空间指定目录（支持 WebDAV / S3 / OpenList 挂载）。
 // 严格保持原文件名与目录：目标目录已存在同名文件 / 文件夹时拒绝并返回冲突错误（不自动重命名、不覆盖）。
-func (s *StorageService) ExportFileToMount(ctx context.Context, userID, policyID, fileID uint64, rawDir string, meta RequestMeta) (*MountTransferResult, error) {
+// 可选 progress 回调用于后台传输任务实时上报进度。
+func (s *StorageService) ExportFileToMount(ctx context.Context, userID, policyID, fileID uint64, rawDir string, meta RequestMeta, progress ...MountProgressFunc) (*MountTransferResult, error) {
+	reporter := firstMountProgress(progress)
 	if s.files == nil {
 		return nil, errs.Wrap(errs.CodeInternal, http.StatusInternalServerError, "文件服务未初始化", errors.New("file service not configured"))
 	}
@@ -631,7 +722,13 @@ func (s *StorageService) ExportFileToMount(ctx context.Context, userID, policyID
 		return nil, errs.Wrap(errs.CodeDriverUnavailable, http.StatusServiceUnavailable, "读取本机文件失败: "+truncate(err.Error(), 200), err)
 	}
 	defer func() { _ = rc.Close() }()
-	if err := uploader.PutMount(ctx, rel, rc, size); err != nil {
+	var reader io.Reader = rc
+	if reporter != nil {
+		reader = &progressReader{ctx: ctx, r: rc, cb: func(n int64) {
+			reporter(MountTransferProgress{CurrentFile: name, CurrentRead: n, CurrentSize: size, TotalRead: n})
+		}}
+	}
+	if err := uploader.PutMount(ctx, rel, reader, size); err != nil {
 		if errors.Is(err, storage.ErrInvalidKey) {
 			return nil, validationError("文件名或上传路径非法")
 		}

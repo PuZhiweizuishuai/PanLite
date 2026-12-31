@@ -124,18 +124,21 @@ export async function downloadMountFile(id, path, fallbackName = 'download') {
 }
 
 /**
- * 将挂载空间中的远端文件或文件夹下载并保存到「全部文件」（支持 WebDAV / S3 / OpenList 挂载）。
- * 文件夹会递归导入并保留目录结构，结果返回 imported_count / skipped_count / failed_count / errors。
+ * 将挂载空间中的远端文件或文件夹「保存到我的文件」（支持 WebDAV / S3 / OpenList 挂载）。
+ * 后台异步传输（docs/04 §3.14）：入队后立即返回传输任务记录（status=pending），
+ * 服务端后台下载并保存到「全部文件」，进度在右上角「传输列表」轮询查看，无需停留在页面等待。
+ * 路径非法 / 远端不存在等错误仍在入队时同步返回；文件夹递归导入保留目录结构。
  * payload: { path: 远程文件或文件夹相对路径, parent_id?: 目标文件夹 ID（0=根目录）, conflict?: rename|overwrite|skip }
  */
 export function importMountFile(id, payload) {
-  return http.post(`/storages/${id}/import`, payload, { timeout: 0 })
+  return http.post(`/storages/${id}/import`, payload, { timeout: 30000 })
 }
 
 /**
  * 将「全部文件」中的文件上传到挂载空间指定目录（保持原文件名，不覆盖同名文件）。
+ * 后台异步传输（docs/04 §3.14）：入队后立即返回传输任务记录，进度在「传输列表」上传任务分栏查看。
  * payload: { file_id: 文件 ID, path?: 目标目录相对路径（空串=挂载根目录） }
  */
 export function exportMountFile(id, payload) {
-  return http.post(`/storages/${id}/export`, payload, { timeout: 0 })
+  return http.post(`/storages/${id}/export`, payload, { timeout: 30000 })
 }

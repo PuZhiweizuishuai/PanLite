@@ -35,6 +35,7 @@ import { useFolderTreeStore } from '@/stores/folderTree'
 import { usePrivacyStore } from '@/stores/privacy'
 import { useToastStore } from '@/stores/toast'
 import { useUploadStore } from '@/stores/upload'
+import { useTransfersStore } from '@/stores/transfers'
 import { useUserStore } from '@/stores/user'
 import { canPreview, isPreviewImage } from '@/utils/fileType'
 
@@ -60,6 +61,7 @@ const folderTree = useFolderTreeStore()
 const privacy = usePrivacyStore()
 const toast = useToastStore()
 const upload = useUploadStore()
+const transfers = useTransfersStore()
 
 filesStore.ensureViewMode()
 
@@ -992,6 +994,18 @@ watch(
     if (['dir', 'recent', 'starred', 'tag'].includes(props.mode)) {
       load(true)
     }
+  },
+)
+
+// 挂载空间后台导入完成：刷新文件列表与文件夹树（导入可能新建目录）
+watch(
+  () => transfers.lastCompletedAt,
+  (value) => {
+    if (!value) return
+    if (['dir', 'recent', 'starred', 'tag'].includes(props.mode)) {
+      load(true)
+    }
+    folderTree.invalidate()
   },
 )
 

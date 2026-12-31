@@ -10,7 +10,6 @@ import { useChatStore } from '@/stores/chat'
 import Icon from '@/components/common/Icon.vue'
 import AppHeader from '@/components/layout/AppHeader.vue'
 import FolderTreeNav from '@/components/file/FolderTreeNav.vue'
-import UploadManager from '@/components/upload/UploadManager.vue'
 import SidebarStorage from '@/components/layout/SidebarStorage.vue'
 
 /**
@@ -326,7 +325,5 @@ function onChatResume() {
         <RouterView />
       </main>
     </div>
-
-    <UploadManager />
   </div>
 </template>

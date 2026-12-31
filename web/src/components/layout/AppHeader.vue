@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { useUIStore } from '@/stores/ui'
@@ -7,13 +7,16 @@ import { useUserStore } from '@/stores/user'
 import { useTagsStore } from '@/stores/tags'
 import { useFolderTreeStore } from '@/stores/folderTree'
 import { useUploadStore } from '@/stores/upload'
+import { useTransfersStore } from '@/stores/transfers'
 import { useChatStore } from '@/stores/chat'
 import { filterAdminSections } from '@/utils/adminSections'
 import Icon from '@/components/common/Icon.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
+import TransferPanel from '@/components/transfer/TransferPanel.vue'
 
 /**
- * 全局顶栏（对标 Nextcloud 顶栏布局）：品牌 / 应用切换（全部文件、便签）/ 全局搜索 / 主题 / 账号菜单。
+ * 全局顶栏（对标 Nextcloud 顶栏布局）：品牌 / 应用切换（全部文件、便签）/ 全局搜索 /
+ * 传输列表（对标百度网盘右上角入口）/ 主题 / 账号菜单。
  * 导航与操作项只保留图标，功能说明通过 `v-tooltip` 悬浮提示呈现；管理后台等独立页面复用同一顶栏。
  */
 const props = defineProps({
@@ -26,9 +29,27 @@ const user = useUserStore()
 const tagsStore = useTagsStore()
 const folderTree = useFolderTreeStore()
 const upload = useUploadStore()
+const transfers = useTransfersStore()
 const chatStore = useChatStore()
 const route = useRoute()
 const router = useRouter()
+
+// 传输列表角标：本地上传（进行中 + 排队）+ 服务端导入 / 导出进行中任务
+const transferBadge = computed(
+  () => upload.activeCount + upload.pendingCount + transfers.activeCount,
+)
+
+// 登录后恢复后台传输任务状态（刷新页面后仍能看到进行中任务与角标）
+onMounted(() => {
+  if (user.isAuthenticated) transfers.refresh()
+})
+watch(
+  () => user.isAuthenticated,
+  (authed) => {
+    if (authed) transfers.refresh()
+    else transfers.reset()
+  },
+)
 
 const loggingOut = ref(false)
 const searchKeyword = ref('')
@@ -94,6 +115,7 @@ async function handleLogout() {
     tagsStore.reset()
     folderTree.reset()
     upload.reset()
+    transfers.reset()
     chatStore.reset()
     await router.replace('/login')
   } finally {
@@ -212,8 +234,25 @@ async function handleLogout() {
       </form>
     </div>
 
-    <!-- 顶栏右侧：主题切换 + 用户菜单（图标 + 悬浮提示） -->
+    <!-- 顶栏右侧：传输列表 + 主题切换 + 用户菜单（图标 + 悬浮提示） -->
     <div class="flex flex-1 items-center justify-end gap-0.5 sm:gap-1">
+      <button
+        v-if="user.isAuthenticated"
+        data-transfer-toggle
+        v-tooltip="'传输列表'"
+        class="relative inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-primary-content transition-colors hover:bg-white/15 active:bg-white/20"
+        type="button"
+        aria-label="传输列表"
+        @click="transfers.togglePanel()"
+      >
+        <Icon name="transfer" />
+        <span
+          v-if="transferBadge > 0"
+          class="absolute -top-0.5 -right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-error px-1 text-[10px] leading-none font-semibold text-error-content"
+        >
+          {{ transferBadge > 99 ? '99+' : transferBadge }}
+        </span>
+      </button>
       <button
         v-tooltip="ui.theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'"
         class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-primary-content transition-colors hover:bg-white/15 active:bg-white/20"
@@ -265,5 +304,8 @@ async function handleLogout() {
         </ul>
       </div>
     </div>
+
+    <!-- 传输列表弹框（fixed 定位于顶栏下方右侧，随顶栏在所有布局可用） -->
+    <TransferPanel v-if="user.isAuthenticated" />
   </header>
 </template>

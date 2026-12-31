@@ -145,13 +145,24 @@ func TestOpenAndMigrateSQLite(t *testing.T) {
 		t.Fatal("tasks.idx_tasks_status_updated_at should exist after migration")
 	}
 
+	// 000018_transfer_tasks：跨服务器传输任务（挂载导入 / 导出后台化 + 传输列表）
+	if !db.Migrator().HasTable("transfer_tasks") {
+		t.Fatal("transfer_tasks table should exist after migration")
+	}
+	if !db.Migrator().HasIndex("transfer_tasks", "idx_transfer_tasks_user") {
+		t.Fatal("transfer_tasks.idx_transfer_tasks_user should exist after migration")
+	}
+	if !db.Migrator().HasIndex("transfer_tasks", "idx_transfer_tasks_status") {
+		t.Fatal("transfer_tasks.idx_transfer_tasks_status should exist after migration")
+	}
+
 	var version int
 	var dirty bool
 	if err := sqlDB.QueryRow(`SELECT version, dirty FROM schema_migrations LIMIT 1`).Scan(&version, &dirty); err != nil {
 		t.Fatalf("query schema_migrations error = %v", err)
 	}
-	if version != 17 || dirty {
-		t.Fatalf("schema_migrations = (version=%d, dirty=%v), want (17, false)", version, dirty)
+	if version != 18 || dirty {
+		t.Fatalf("schema_migrations = (version=%d, dirty=%v), want (18, false)", version, dirty)
 	}
 
 	// 幂等：再次迁移应忽略 ErrNoChange

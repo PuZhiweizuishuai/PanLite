@@ -265,8 +265,8 @@ HTTP 配合：400 参数 / 401 认证 / 403 权限 / 404 不存在 / 409 冲突 
 
 > **WebDAV 挂载与挂载空间互传（2026-12-31）**：
 > - `driver="webdav"` 支持个人存储与管理员全局存储池（`/api/v1/admin/storages` 同样可创建 / 更新 / 测试 / 删除）；`config` 字段：`base_url`（http/https，如 `https://host/webdav`）、`username`、`password`、`mount_path`（可选子路径，空 = base_url 根）、`user_agent`（可选，客户端标识 / User-Agent，最长 255 字符、禁止换行与控制字符，首尾空白自动去除；留空或清空即使用默认值 `Go-http-client/1.1;PanLite/{版本号}`（版本号为后端 `version.Version`，未注入时为 `dev`），非敏感字段正常返回）；`username` 与 `password` 必填，`transfer_mode` 固定 `proxy`；`password` 属敏感字段（`has_secret=true`，返回脱敏，更新留空保留原值）。个人存储 `browsable=true`，与 S3 / OpenList 共用既有挂载空间接口：`GET /storages/:id/files?path=`、`GET /storages/:id/preview?path=`、`GET /storages/:id/content?path=`、`GET /storages/:id/raw-preview?path=`、`GET /storages/:id/download?path=`、`POST /storages/:id/files?path=`（multipart 上传，保持原文件名与当前路径，不覆盖同名文件）、`DELETE /storages/:id/files?path=`。
-> - **保存到我的文件（导入）**：`POST /storages/:id/import`（`file:write`），body `{path:"远程文件或文件夹相对路径（必填，空则 400/90001）", parent_id?: 0, conflict?: "rename"|"overwrite"|"skip"（默认 rename）}`；服务端先 `StatMount` 判断类型：**单文件**从挂载空间流式拉取到 `{upload.temp_dir}/imports/` 临时文件并同步计算 SHA-256，校验策略单文件上限与配额后按内容寻址写入目标存储（同策略同哈希同大小复用已有对象去重），事务内处理同名冲突、扣配额、建元数据并投递缩略图任务；**文件夹**递归下载整个目录树并保留目录结构（含空文件夹）保存到目标文件夹下：顶层先按冲突策略确定根文件夹（`skip` / `overwrite` 复用同名文件夹合并导入，`rename` 新建 `名称 (n)` 文件夹），内部递归时目录优先于文件；同名目录在 `skip`/`overwrite` 下复用合并、`rename` 下新建别名目录；同名文件按 `conflict` 处理（`rename` 自动重命名并导入、`overwrite` 旧文件进回收站后写入新文件、`skip` 跳过不下载）；单个文件失败（超单文件上限、远端读取失败、重名冲突等）不中断整个文件夹，记录到 `errors`（最多 20 条摘要）并计入 `failed_count`；保护阈值：最多遍历 5000 个条目、递归深度不超过 32 层，超出后停止继续遍历并在 `errors` 中说明。返回字段：单文件为 `{policy_id, direction:"import", remote_path, name, size, file: FileDTO}`；文件夹额外包含 `is_dir: true, imported_count, skipped_count, failed_count, errors`（`name` 为实际落盘的根文件夹名称，`size` 为导入文件总大小，`file` 为根文件夹 DTO），`conflict=skip` 单文件命中时返回已存在文件 DTO（不重复占用配额）。
-> - **上传到挂载空间（导出）**：`POST /storages/:id/export`（`file:write`），body `{file_id, path?: 目标目录相对路径（空串=挂载根目录）}`；校验目标目录存在且为文件夹、文件归属 / 隐私门禁（复用下载校验）与策略单文件上限后流式 `Get → PutMount`，严格保持原文件名；目标目录已存在同名文件 / 文件夹返回 HTTP 409 + `30003`（不自动重命名、不覆盖）；目录不存在返回 404；文件夹不支持导出；返回 `{policy_id, direction:"export", remote_path, name, size}`。
+> - **保存到我的文件（导入，后台异步）**：`POST /storages/:id/import`（`file:write`），body `{path:"远程文件或文件夹相对路径（必填，空则 400/90001）", parent_id?: 0, conflict?: "rename"|"overwrite"|"skip"（默认 rename）}`；**2026-12-31 起改为后台传输任务**：入队时同步校验远端路径存在（`StatMount`）、目标文件夹归属与隐私门禁，通过后立即返回传输任务记录（`TransferDTO`，`status=pending`，见 §3.14），大文件无需停留在页面等待；服务端传输 worker 后台执行：先 `StatMount` 判断类型，**单文件**从挂载空间流式拉取到 `{upload.temp_dir}/imports/` 临时文件并同步计算 SHA-256，校验策略单文件上限与配额后按内容寻址写入目标存储（同策略同哈希同大小复用已有对象去重），事务内处理同名冲突、扣配额、建元数据并投递缩略图任务；**文件夹**递归下载整个目录树并保留目录结构（含空文件夹）保存到目标文件夹下：顶层先按冲突策略确定根文件夹（`skip` / `overwrite` 复用同名文件夹合并导入，`rename` 新建 `名称 (n)` 文件夹），内部递归时目录优先于文件；同名目录在 `skip`/`overwrite` 下复用合并、`rename` 下新建别名目录；同名文件按 `conflict` 处理（`rename` 自动重命名并导入、`overwrite` 旧文件进回收站后写入新文件、`skip` 跳过不下载）；单个文件失败（超单文件上限、远端读取失败、重名冲突等）不中断整个文件夹，记录到 `errors`（最多 20 条摘要）并计入 `failed_count`；保护阈值：最多遍历 5000 个条目、递归深度不超过 32 层，超出后停止继续遍历并在 `errors` 中说明。传输完成后任务 `result` 为 `MountTransferResult`：单文件 `{policy_id, direction:"import", remote_path, name, size, file: FileDTO}`；文件夹额外包含 `is_dir: true, imported_count, skipped_count, failed_count, errors`（`name` 为实际落盘的根文件夹名称，`size` 为导入文件总大小，`file` 为根文件夹 DTO），`conflict=skip` 单文件命中时 `file` 为已存在文件 DTO（不重复占用配额）。进度（`transferred_bytes / current_file / imported_count` 等）通过 `GET /transfers` 轮询查看。
+> - **上传到挂载空间（导出，后台异步）**：`POST /storages/:id/export`（`file:write`），body `{file_id, path?: 目标目录相对路径（空串=挂载根目录）}`；入队时同步校验目标目录存在且为文件夹、文件归属、策略单文件上限与同名冲突（目标已存在同名文件 / 文件夹返回 HTTP 409 + `30003`，不自动重命名、不覆盖；目录不存在返回 404；文件夹不支持导出），通过后立即返回传输任务记录（`status=pending`）；后台 worker 执行时复用下载校验（含隐私门禁）并流式 `Get → PutMount`，严格保持原文件名；完成后任务 `result` 为 `{policy_id, direction:"export", remote_path, name, size}`。
 > - **适用范围**：导入 / 导出基于 `MountBrowser` / `MountUploader` 接口，对 **WebDAV、S3、OpenList** 三类挂载空间统一生效。审计动作：`file.import_mount`（含 policy_id / remote_path / sha256 / dedup）与 `storage.export_mount_file`（含 file_id / path / size）。跨用户访问他人存储策略统一返回 `80001`（HTTP 404）。临时文件由 `clean_uploads` 周期任务清理超过 24 小时的残留。
 > - **全局 WebDAV 存储池（2026-12-31）**：管理员创建 `driver="webdav"` 的全局策略（`owner_id=0`）时，该 WebDAV 挂载目录作为系统级存储池使用：上传按内容寻址写入对象（`{mount_path}/{policy_id}/objects/...`），由系统级分配策略（`priority` / `fill_first` / `most_available` / `capacity_bytes`）分配给用户；`browsable=false`（不进入用户挂载空间列表，普通用户不可见其配置 / 凭据，仅 `GET /admin/storages` 返回给 `storage:manage`）。连通性测试、用量 / 容量统计、默认池设置、删除保护与 local / s3 / openlist 一致。
 
@@ -372,6 +372,30 @@ GET /healthz（DB ping）；GET /api/v1/system/info（站点名/Logo/版本/注�
 - **头像字段口径（2026-12-30 修复）**：会话 `avatar`、成员 `avatar`、消息 `sender_avatar` 统一经 `avatarURL(u)` 输出 `/api/v1/avatars/:id?v=<版本>`，与个人资料 DTO 一致；此前误输出 `users.avatar` 原始文件键导致前端头像 404。
 - **单聊身份恢复广播（2026-12-30 修复）**：曾退出单聊的成员被新消息自动恢复身份时，服务端向其推送 `conversation.updated`，会话列表实时出现该会话（此前仅刷新页面可见）。
 - **管理后台开关**：`GET /admin/settings` 返回 `chat_enabled`，`PUT /admin/settings` 可携带 `chat_enabled`；仅 `super_admin` 可修改，其他管理员即使拥有 `setting:manage` 也返回 403 / `30002`；`GET /users/me`（Profile）返回 `chat_enabled` 供前端决定入口显示。
+
+### 3.14 传输列表 `/transfers`（2026-12-31，挂载互传后台化）
+
+挂载空间「保存到我的文件」（import）与「上传到挂载空间」（export）改为**后台异步传输**：点击保存后接口立即返回任务记录，服务端传输 worker（进程内 2 并发）后台执行并持续记录进度，前端右上角「传输列表」轮询查看，大文件无需停留在页面等待（对标百度网盘传输列表）。任务表 `transfer_tasks` 见 [03 §3.18](./03-数据库设计.md)。
+
+| 方法 | 路径 | 权限点 | 说明 |
+|---|---|---|---|
+| POST | /storages/:id/import | file:write | 入队导入任务（远端 → 全部文件），立即返回 `TransferDTO`（`status=pending`）；路径 / 目标目录校验错误同步返回（见 §3.9.1） |
+| POST | /storages/:id/export | file:write | 入队导出任务（全部文件 → 远端），立即返回 `TransferDTO`；同名冲突 / 目录不存在等校验错误同步返回 |
+| GET | /transfers?type=&limit= | file:read | 当前用户传输任务列表（id 倒序，`limit` 默认 100、上限 200；`type` 可选 `import`/`export`）→ `{items:[TransferDTO], import_active, export_active}`（后两者为各类型 pending+running 数量，供顶栏角标 / 分栏角标） |
+| GET | /transfers/:id | file:read | 单个任务（含实时进度与完成 `result`）；仅本人可见，跨用户 404 |
+| POST | /transfers/:id/cancel | file:write | 取消：排队中直接置 `canceled`；运行中通知 worker 中断（下一个数据块生效）；已结束返回 400 |
+| POST | /transfers/:id/retry | file:write | 重试失败 / 已取消任务：清空进度重新入队，返回重置后的 `TransferDTO`；其他状态返回 400 |
+| DELETE | /transfers/:id | file:write | 移除已结束（done/failed/canceled）记录；运行中 / 排队中返回 400（需先取消） |
+| DELETE | /transfers?type= | file:write | 清理当前用户全部已结束记录（可按类型）→ `{deleted:n}` |
+
+**TransferDTO 字段**：`id, type(import|export), policy_id, policy_name（入队快照）, name, remote_path（import=远端源路径；export=目标目录）, parent_id, file_id（export 源文件）, is_dir, conflict, size（单文件总字节，0=未知；文件夹导入为 0）, transferred_bytes, current_file（文件夹导入当前条目）, imported_count, skipped_count, failed_count, status(pending|running|done|failed|canceled), error, result（完成后为 MountTransferResult JSON）, created_at, updated_at, started_at, finished_at`。
+
+**执行语义**：
+- 入队时同步完成远端 `StatMount` 探测（名称 / 大小 / 是否文件夹）、目标目录归属与隐私门禁（import）、同名冲突与单文件上限（export）等校验，错误立即返回；传输过程中的失败（配额不足、远端读取中断等）记录在任务 `error`，不自动重试。
+- 执行核心复用 `ImportMountPath / ExportFileToMount`（完整上传管线：临时文件 + SHA-256 + 内容寻址去重 + 配额 + 审计 `file.import_mount` / `storage.export_mount_file`，审计 IP/UA 取入队请求元信息）。
+- 进度回调按 ≥800ms 节流落库（`transferred_bytes / current_file / imported_count / skipped_count / failed_count`）；单文件按字节百分比展示，文件夹按已导入文件数 + 当前条目展示。
+- 取消通过 context 中断流式读写（`progressReader` 每个数据块检查取消信号）；进程退出遗留的 `running` 任务在下次启动时重置为 `pending` 重新执行（导入冲突策略保证幂等安全）。
+- 已结束记录由 `purge_history` 周期任务按 30 天保留期清理（见 [03 §3.12](./03-数据库设计.md)）。
 
 ## 4. 关键流程
 

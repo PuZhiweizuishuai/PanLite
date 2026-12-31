@@ -344,57 +344,8 @@ func (h *StorageHandler) UserMountDownload(c *gin.Context) {
 	_, _ = io.Copy(c.Writer, res.Reader)
 }
 
-// UserMountImport POST /storages/:id/import
-// 将挂载空间中的远端文件 / 文件夹下载到「全部文件」VFS 保存（支持 WebDAV / S3 / OpenList 挂载）。
-// 文件夹会递归导入并保留目录结构；单个文件失败不中断整个文件夹，结果返回成功 / 跳过 / 失败计数与原因摘要。
-// body: { path: "远程文件或文件夹相对路径（必填）", parent_id?: 0, conflict?: "rename|overwrite|skip" }
-func (h *StorageHandler) UserMountImport(c *gin.Context) {
-	id, ok := parseIDParam(c, "id")
-	if !ok {
-		return
-	}
-	var req struct {
-		Path     string `json:"path"`
-		ParentID uint64 `json:"parent_id"`
-		Conflict string `json:"conflict"`
-	}
-	if !bindJSON(c, &req) {
-		return
-	}
-	res, err := h.storages.ImportMountPath(c.Request.Context(), CurrentUser(c).ID, id, req.Path, req.ParentID, req.Conflict, requestMeta(c))
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.OK(c, res)
-}
-
-// UserMountExport POST /storages/:id/export
-// 将「全部文件」中的文件上传到挂载空间指定目录（保持原文件名，不覆盖同名文件）。
-// body: { file_id: 123, path?: "目标目录相对路径（空串=挂载根目录）" }
-func (h *StorageHandler) UserMountExport(c *gin.Context) {
-	id, ok := parseIDParam(c, "id")
-	if !ok {
-		return
-	}
-	var req struct {
-		FileID uint64 `json:"file_id"`
-		Path   string `json:"path"`
-	}
-	if !bindJSON(c, &req) {
-		return
-	}
-	if req.FileID == 0 {
-		response.Fail(c, errors2.WithMessage(errors2.ErrInvalidParams, "缺少 file_id"))
-		return
-	}
-	res, err := h.storages.ExportFileToMount(c.Request.Context(), CurrentUser(c).ID, id, req.FileID, req.Path, requestMeta(c))
-	if err != nil {
-		response.Fail(c, err)
-		return
-	}
-	response.OK(c, res)
-}
+// 挂载空间「保存到我的文件」（import）与「上传到挂载空间」（export）已改为后台传输任务，
+// 端点由 TransferHandler.EnqueueImport / EnqueueExport 处理（docs/04 §3.14 传输列表）。
 
 // RawMountPreview GET /mount-preview/:id?path=&uid=&exp=&sig=
 // 浏览器原生签名内联预览（图片 / 音视频 / PDF；<img>/<video>/<iframe> 无法携带 Bearer）。

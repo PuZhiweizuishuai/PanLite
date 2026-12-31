@@ -51,6 +51,7 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger, webFS fs.FS) (*Se
 	chatHandler := handler.NewChatHandler(svcs.Chat)
 	privacyHandler := handler.NewPrivacyHandler(svcs.Privacy)
 	storageHandler := handler.NewStorageHandler(svcs.Storages)
+	transferHandler := handler.NewTransferHandler(svcs.Transfers)
 	inviteCodeHandler := handler.NewInviteCodeHandler(svcs.InviteCodes)
 	webdavHandler := handler.NewWebDAVHandler(svcs.WebDAV)
 
@@ -202,9 +203,20 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger, webFS fs.FS) (*Se
 			storages.GET("/:id/content", RequirePermission(svcs.RBAC, "file", "read"), storageHandler.UserMountContent)
 			storages.PUT("/:id/content", RequirePermission(svcs.RBAC, "file", "write"), storageHandler.UserMountSaveContent)
 			storages.GET("/:id/download", RequirePermission(svcs.RBAC, "file", "read"), storageHandler.UserMountDownload)
-			// 跨服务器互传：远端挂载文件导入「全部文件」 / 「全部文件」文件上传到远端挂载空间
-			storages.POST("/:id/import", RequirePermission(svcs.RBAC, "file", "write"), storageHandler.UserMountImport)
-			storages.POST("/:id/export", RequirePermission(svcs.RBAC, "file", "write"), storageHandler.UserMountExport)
+			// 跨服务器互传：入队后台传输任务立即返回，进度在「传输列表」查看（docs/04 §3.14）
+			storages.POST("/:id/import", RequirePermission(svcs.RBAC, "file", "write"), transferHandler.EnqueueImport)
+			storages.POST("/:id/export", RequirePermission(svcs.RBAC, "file", "write"), transferHandler.EnqueueExport)
+		}
+
+		// 传输列表（docs/04 §3.14）：挂载导入 / 导出后台任务的进度查询与取消 / 重试 / 移除 / 清理
+		transfers := v1.Group("/transfers", requireAuth)
+		{
+			transfers.GET("", RequirePermission(svcs.RBAC, "file", "read"), transferHandler.List)
+			transfers.DELETE("", RequirePermission(svcs.RBAC, "file", "write"), transferHandler.ClearFinished)
+			transfers.GET("/:id", RequirePermission(svcs.RBAC, "file", "read"), transferHandler.Get)
+			transfers.POST("/:id/cancel", RequirePermission(svcs.RBAC, "file", "write"), transferHandler.Cancel)
+			transfers.POST("/:id/retry", RequirePermission(svcs.RBAC, "file", "write"), transferHandler.Retry)
+			transfers.DELETE("/:id", RequirePermission(svcs.RBAC, "file", "write"), transferHandler.Remove)
 		}
 
 		// 隐私空间门禁

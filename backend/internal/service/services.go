@@ -44,9 +44,11 @@ type Services struct {
 	Privacy  *PrivacyService
 	WebDAV   *WebDAVService
 	Storages *StorageService
-	Tasks    *task.Pool
-	History  *HistoryService
-	Chat     *ChatService
+	// Transfers 跨服务器传输任务（挂载导入 / 导出后台化 + 传输列表）
+	Transfers *TransferService
+	Tasks     *task.Pool
+	History   *HistoryService
+	Chat      *ChatService
 }
 
 // New 组装依赖并执行幂等初始化（Bootstrap）。
@@ -118,6 +120,8 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger) (*Services, error
 	// 挂载空间与「全部文件」双向传输（远端文件导入 VFS / 本机文件上传到挂载空间）
 	storageSvc.SetFileService(fileSvc)
 	storageSvc.SetUploadService(uploadSvc)
+	// 跨服务器传输任务：导入 / 导出后台异步执行，前端「传输列表」轮询进度
+	transferSvc := NewTransferService(store, storageSvc, logger)
 	// 分享与便签
 	shareSvc := NewShareService(cfg, store, fileSvc, settingsSvc, logger)
 	shareSvc.SetResourceSigner(signer)
@@ -156,6 +160,7 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger) (*Services, error
 		Notes:       noteSvc,
 		Privacy:     privacySvc,
 		Storages:    storageSvc,
+		Transfers:   transferSvc,
 		Tasks:       pool,
 		History:     historySvc,
 		Chat:        chatSvc,

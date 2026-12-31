@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -43,6 +45,58 @@ type testMountTransferResult struct {
 	SkippedCount  int         `json:"skipped_count"`
 	FailedCount   int         `json:"failed_count"`
 	Errors        []string    `json:"errors"`
+}
+
+// testTransferTask 是 GET /transfers/:id 返回的传输任务记录。
+type testTransferTask struct {
+	ID               uint64          `json:"id"`
+	Type             string          `json:"type"`
+	PolicyID         uint64          `json:"policy_id"`
+	PolicyName       string          `json:"policy_name"`
+	Name             string          `json:"name"`
+	RemotePath       string          `json:"remote_path"`
+	ParentID         uint64          `json:"parent_id"`
+	FileID           uint64          `json:"file_id"`
+	IsDir            bool            `json:"is_dir"`
+	Size             int64           `json:"size"`
+	TransferredBytes int64           `json:"transferred_bytes"`
+	CurrentFile      string          `json:"current_file"`
+	ImportedCount    int             `json:"imported_count"`
+	SkippedCount     int             `json:"skipped_count"`
+	FailedCount      int             `json:"failed_count"`
+	Status           string          `json:"status"`
+	Error            string          `json:"error"`
+	Result           json.RawMessage `json:"result"`
+	FinishedAt       *string         `json:"finished_at"`
+}
+
+// runMountTransfer 驱动后台传输 worker 同步完成刚入队的任务（测试环境不启动 worker 循环），
+// 并返回以任务 result（MountTransferResult）为 data 的信封，复用既有同步语义断言。
+func runMountTransfer(t *testing.T, srv *Server, h http.Handler, token string, env envelope) envelope {
+	t.Helper()
+	task := mustData[testTransferTask](t, env)
+	if task.Status != "pending" {
+		t.Fatalf("入队后任务应为 pending: %+v", task)
+	}
+	for i := 0; i < 8; i += 1 {
+		processed, err := srv.Services().Transfers.ProcessOne(context.Background())
+		if err != nil {
+			t.Fatalf("执行传输任务失败: %v", err)
+		}
+		if !processed {
+			break
+		}
+	}
+	rec, env2 := callAPI(t, h, http.MethodGet, "/api/v1/transfers/"+uintToStr(task.ID), nil, token)
+	expectOK(t, rec, env2)
+	done := mustData[testTransferTask](t, env2)
+	if done.Status != "done" {
+		t.Fatalf("传输任务未成功: status=%s error=%s", done.Status, done.Error)
+	}
+	if len(done.Result) == 0 {
+		t.Fatalf("传输任务缺少 result: %+v", done)
+	}
+	return envelope{Code: 0, Message: "ok", Data: done.Result}
 }
 
 func TestPersonalWebDAVMountAndCrossServerTransfer(t *testing.T) {
@@ -125,6 +179,7 @@ func TestPersonalWebDAVMountAndCrossServerTransfer(t *testing.T) {
 		"path": "docs/notes.md", "parent_id": 0, "conflict": "rename",
 	}, alice.AccessToken)
 	expectOK(t, rec, env)
+	env = runMountTransfer(t, srv, h, alice.AccessToken, env)
 	first := mustData[testMountTransferResult](t, env)
 	if first.Direction != "import" || first.Name != "notes.md" || first.Size != int64(len(remoteNote)) || first.File.ID == 0 {
 		t.Fatalf("导入结果异常: %+v", first)
@@ -141,6 +196,7 @@ func TestPersonalWebDAVMountAndCrossServerTransfer(t *testing.T) {
 		"path": "docs/notes.md", "parent_id": 0, "conflict": "rename",
 	}, alice.AccessToken)
 	expectOK(t, rec, env)
+	env = runMountTransfer(t, srv, h, alice.AccessToken, env)
 	renamed := mustData[testMountTransferResult](t, env)
 	if renamed.Name == "notes.md" || renamed.File.ID == first.File.ID || !strings.Contains(renamed.Name, "notes") {
 		t.Fatalf("rename 冲突结果异常: %+v", renamed)
@@ -151,6 +207,7 @@ func TestPersonalWebDAVMountAndCrossServerTransfer(t *testing.T) {
 		"path": "docs/notes.md", "parent_id": 0, "conflict": "skip",
 	}, alice.AccessToken)
 	expectOK(t, rec, env)
+	env = runMountTransfer(t, srv, h, alice.AccessToken, env)
 	skipped := mustData[testMountTransferResult](t, env)
 	if skipped.File.ID != first.File.ID || skipped.Name != "notes.md" {
 		t.Fatalf("skip 冲突结果异常: %+v", skipped)
@@ -161,6 +218,7 @@ func TestPersonalWebDAVMountAndCrossServerTransfer(t *testing.T) {
 		"path": "docs/notes.md", "parent_id": 0, "conflict": "overwrite",
 	}, alice.AccessToken)
 	expectOK(t, rec, env)
+	env = runMountTransfer(t, srv, h, alice.AccessToken, env)
 	overwritten := mustData[testMountTransferResult](t, env)
 	if overwritten.Name != "notes.md" || overwritten.File.ID == first.File.ID {
 		t.Fatalf("overwrite 冲突结果异常: %+v", overwritten)
@@ -172,6 +230,7 @@ func TestPersonalWebDAVMountAndCrossServerTransfer(t *testing.T) {
 		"path": "docs/notes.md", "parent_id": folder.ID,
 	}, alice.AccessToken)
 	expectOK(t, rec, env)
+	env = runMountTransfer(t, srv, h, alice.AccessToken, env)
 	inFolder := mustData[testMountTransferResult](t, env)
 	if inFolder.File.ParentID != folder.ID {
 		t.Fatalf("导入目标文件夹不正确: %+v", inFolder.File)
@@ -181,6 +240,7 @@ func TestPersonalWebDAVMountAndCrossServerTransfer(t *testing.T) {
 		"path": "docs", "parent_id": folder.ID, "conflict": "rename",
 	}, alice.AccessToken)
 	expectOK(t, rec, env)
+	env = runMountTransfer(t, srv, h, alice.AccessToken, env)
 	folderRes := mustData[testMountTransferResult](t, env)
 	if !folderRes.IsDir || folderRes.File.Kind != "dir" || folderRes.File.ParentID != folder.ID ||
 		folderRes.Name != "docs" || folderRes.ImportedCount != 1 || folderRes.FailedCount != 0 || folderRes.Size != int64(len(remoteNote)) {
@@ -202,6 +262,7 @@ func TestPersonalWebDAVMountAndCrossServerTransfer(t *testing.T) {
 		"file_id": localFile.ID, "path": "docs",
 	}, alice.AccessToken)
 	expectOK(t, rec, env)
+	env = runMountTransfer(t, srv, h, alice.AccessToken, env)
 	exported := mustData[testMountTransferResult](t, env)
 	if exported.Direction != "export" || exported.RemotePath != "docs/本机 文件.txt" || exported.Size != int64(len(localData)) {
 		t.Fatalf("导出结果异常: %+v", exported)
@@ -390,7 +451,7 @@ func TestGlobalWebDAVPool(t *testing.T) {
 // TestMountFolderImportRecursive 覆盖挂载空间文件夹递归保存到「全部文件」：
 // 保留多层目录结构与空文件夹、文件内容正确；同名冲突 rename / skip（合并+跳过同名）/ overwrite（覆盖同名文件、合并目录）。
 func TestMountFolderImportRecursive(t *testing.T) {
-	_, h, alice := newFileTestEnv(t, nil)
+	srv, h, alice := newFileTestEnv(t, nil)
 	remote, remoteRoot := fakeRemoteWebDAV(t, "alice", "dav-pass")
 	baseDir := filepath.Join(remoteRoot, "webdav", "remote")
 	seed := map[string]string{
@@ -426,6 +487,7 @@ func TestMountFolderImportRecursive(t *testing.T) {
 		"path": "album", "parent_id": 0, "conflict": "rename",
 	}, alice.AccessToken)
 	expectOK(t, rec, env)
+	env = runMountTransfer(t, srv, h, alice.AccessToken, env)
 	res := mustData[testMountTransferResult](t, env)
 	if !res.IsDir || res.File.Kind != "dir" || res.Name != "album" || res.File.ParentID != 0 {
 		t.Fatalf("文件夹导入顶层结果异常: %+v", res)
@@ -503,6 +565,7 @@ func TestMountFolderImportRecursive(t *testing.T) {
 		"path": "album", "conflict": "skip",
 	}, alice.AccessToken)
 	expectOK(t, rec, env)
+	env = runMountTransfer(t, srv, h, alice.AccessToken, env)
 	skipRes := mustData[testMountTransferResult](t, env)
 	if skipRes.Name != "album" || skipRes.File.ID != albumID {
 		t.Fatalf("skip 冲突应复用已有同名文件夹: %+v", skipRes)
@@ -529,6 +592,7 @@ func TestMountFolderImportRecursive(t *testing.T) {
 		"path": "album", "conflict": "overwrite",
 	}, alice.AccessToken)
 	expectOK(t, rec, env)
+	env = runMountTransfer(t, srv, h, alice.AccessToken, env)
 	owRes := mustData[testMountTransferResult](t, env)
 	if owRes.File.ID != albumID || owRes.FailedCount != 0 {
 		t.Fatalf("overwrite 导入应复用目录且无失败: %+v", owRes)
@@ -554,6 +618,7 @@ func TestMountFolderImportRecursive(t *testing.T) {
 		"path": "album", "conflict": "rename",
 	}, alice.AccessToken)
 	expectOK(t, rec, env)
+	env = runMountTransfer(t, srv, h, alice.AccessToken, env)
 	renameRes := mustData[testMountTransferResult](t, env)
 	if renameRes.Name == "album" || renameRes.File.ID == albumID || !strings.Contains(renameRes.Name, "album") {
 		t.Fatalf("rename 顶层文件夹冲突结果异常: %+v", renameRes)
@@ -570,6 +635,8 @@ func TestMountFolderImportRecursive(t *testing.T) {
 		"path": "single.txt", "conflict": "skip",
 	}, alice.AccessToken)
 	expectOK(t, rec, env)
+	env = runMountTransfer(t, srv, h, alice.AccessToken, env)
+	_ = mustData[testMountTransferResult](t, env)
 	// 6) 非法路径仍拒绝
 	rec, env = callAPI(t, h, http.MethodPost, base+"/import", map[string]any{"path": "../x"}, alice.AccessToken)
 	if rec.Code != http.StatusBadRequest || env.Code != 90001 {
@@ -578,7 +645,7 @@ func TestMountFolderImportRecursive(t *testing.T) {
 }
 
 func TestOpenListMountImportAndExport(t *testing.T) {
-	_, h, alice := newFileTestEnv(t, nil)
+	srv, h, alice := newFileTestEnv(t, nil)
 	ol := newFakeMountOpenList(t)
 
 	rec, env := callAPI(t, h, http.MethodPost, "/api/v1/storages", map[string]any{
@@ -594,6 +661,7 @@ func TestOpenListMountImportAndExport(t *testing.T) {
 		"path": "docs/a.txt", "parent_id": 0,
 	}, alice.AccessToken)
 	expectOK(t, rec, env)
+	env = runMountTransfer(t, srv, h, alice.AccessToken, env)
 	imported := mustData[testMountTransferResult](t, env)
 	if imported.Name != "a.txt" || imported.Size != int64(len("alpha")) {
 		t.Fatalf("OpenList 导入结果异常: %+v", imported)
@@ -610,6 +678,7 @@ func TestOpenListMountImportAndExport(t *testing.T) {
 		"file_id": localFile.ID, "path": "docs",
 	}, alice.AccessToken)
 	expectOK(t, rec, env)
+	env = runMountTransfer(t, srv, h, alice.AccessToken, env)
 	exported := mustData[testMountTransferResult](t, env)
 	if exported.RemotePath != "docs/export.txt" {
 		t.Fatalf("OpenList 导出路径异常: %+v", exported)

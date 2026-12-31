@@ -40,10 +40,11 @@ type PurgeHistoryResult struct {
 	Cutoff           time.Time `json:"cutoff"`
 	AuditLogsDeleted int64     `json:"audit_logs_deleted"`
 	TasksDeleted     int64     `json:"tasks_deleted"`
+	TransfersDeleted int64     `json:"transfers_deleted"`
 }
 
 // PurgeExpired 删除超过保留期的审计日志与已结束任务记录（幂等）。
-// 审计日志按 created_at 判定；任务记录仅清理终态 done / failed 且按 updated_at 判定，
+// 审计日志按 created_at 判定；任务 / 传输记录仅清理终态且按 updated_at 判定，
 // 不会删除 pending / running 任务，也不会清理超过保留期但尚未结束的任务。
 func (s *HistoryService) PurgeExpired(ctx context.Context, now time.Time) (*PurgeHistoryResult, error) {
 	cutoff := now.AddDate(0, 0, -HistoryRetentionDays)
@@ -55,11 +56,16 @@ func (s *HistoryService) PurgeExpired(ctx context.Context, now time.Time) (*Purg
 	if err != nil {
 		return nil, fmt.Errorf("清理过期任务记录失败: %w", err)
 	}
+	transferDeleted, err := s.store.Transfers.DeleteFinishedBefore(ctx, cutoff, historyPurgeBatchSize)
+	if err != nil {
+		return nil, fmt.Errorf("清理过期传输记录失败: %w", err)
+	}
 	return &PurgeHistoryResult{
 		RetentionDays:    HistoryRetentionDays,
 		Cutoff:           cutoff,
 		AuditLogsDeleted: auditDeleted,
 		TasksDeleted:     taskDeleted,
+		TransfersDeleted: transferDeleted,
 	}, nil
 }
 
@@ -69,12 +75,13 @@ func (s *HistoryService) HandlePurgeHistoryTask(ctx context.Context, _ json.RawM
 	if err != nil {
 		return nil, err
 	}
-	if res.AuditLogsDeleted > 0 || res.TasksDeleted > 0 {
+	if res.AuditLogsDeleted > 0 || res.TasksDeleted > 0 || res.TransfersDeleted > 0 {
 		s.logger.Info("已清理超过保留期的审计日志与任务记录",
 			"retention_days", res.RetentionDays,
 			"cutoff", res.Cutoff.Format(time.RFC3339),
 			"audit_logs_deleted", res.AuditLogsDeleted,
 			"tasks_deleted", res.TasksDeleted,
+			"transfers_deleted", res.TransfersDeleted,
 		)
 	}
 	return map[string]any{
@@ -82,5 +89,6 @@ func (s *HistoryService) HandlePurgeHistoryTask(ctx context.Context, _ json.RawM
 		"cutoff":             res.Cutoff.Format(time.RFC3339),
 		"audit_logs_deleted": res.AuditLogsDeleted,
 		"tasks_deleted":      res.TasksDeleted,
+		"transfers_deleted":  res.TransfersDeleted,
 	}, nil
 }

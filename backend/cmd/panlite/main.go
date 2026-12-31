@@ -122,6 +122,9 @@ func run() error {
 		stopTasks()
 		srv.Services().Tasks.Stop()
 	}()
+	// 启动跨服务器传输 worker（挂载导入 / 导出后台执行，传输列表轮询进度）
+	srv.Services().Transfers.Start(taskCtx)
+	defer srv.Services().Transfers.Stop()
 	// 退出时关闭全部聊天 WebSocket 连接
 	defer srv.Services().Chat.Close()
 
