@@ -112,6 +112,7 @@ func runBootstrap(ctx context.Context, cfg *config.Config, store *repository.Sto
 	}{
 		{model.SettingSiteName, "site", "PanLite"},
 		{model.SettingSiteLogo, "site", ""},
+		{model.SettingVditorCDN, "site", DefaultVditorCDN},
 		{model.SettingDefaultQuota, "quota", int64(0)},
 		{model.SettingTrashRetention, "trash", cfg.Trash.RetentionDays},
 		{model.SettingPasswordMinLen, "security", cfg.Auth.PasswordMinLength},

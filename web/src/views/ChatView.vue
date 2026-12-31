@@ -7,13 +7,16 @@ import ChatMessageItem from '@/components/chat/ChatMessageItem.vue'
 import ChatComposer from '@/components/chat/ChatComposer.vue'
 import NewChatDialog from '@/components/chat/NewChatDialog.vue'
 import ChatGroupDialog from '@/components/chat/ChatGroupDialog.vue'
+import ChatSearchPanel from '@/components/chat/ChatSearchPanel.vue'
 import { useChatStore } from '@/stores/chat'
 import { useUserStore } from '@/stores/user'
 import { formatDayLabel } from '@/utils/chat'
 
 /**
  * 即时聊天主界面（M8 文本 + 文件消息）：左侧会话列表，右侧消息流与输入区。
- * 桌面端双栏；窄屏会话列表 / 消息页切换。WS 连接由主布局全局维持（顶栏未读角标共用）。
+ * 桌面端双栏 + 可展开的「历史搜索与筛选」右侧栏（对标 Nextcloud Talk 会话内容侧栏）：
+ * 支持聊天记录搜索、按日期 / 按文件筛选，点击结果加载消息上下文并高亮定位，可回到最新消息。
+ * WS 连接由主布局全局维持（顶栏未读角标共用）。
  */
 const user = useUserStore()
 const chat = useChatStore()
@@ -23,6 +26,10 @@ const groupDialogOpen = ref(false)
 const replyTarget = ref(null)
 const scrollerRef = ref(null)
 const stickBottom = ref(true)
+const searchPanelOpen = ref(false)
+const highlightMessageId = ref(null)
+const suppressAutoScroll = ref(false)
+let highlightTimer = null
 
 const canRead = computed(() => user.hasPermission('chat:read'))
 const chatEnabled = computed(() => user.chatEnabled)
@@ -101,11 +108,66 @@ function scrollToBottom(force = false) {
   })
 }
 
+function clearHighlight() {
+  if (highlightTimer) {
+    clearTimeout(highlightTimer)
+    highlightTimer = null
+  }
+  highlightMessageId.value = null
+}
+
+function scrollToHighlighted(messageId) {
+  const el = scrollerRef.value
+  if (!el) return
+  const node = el.querySelector(`[data-message-id="${Number(messageId)}"]`)
+  if (node && typeof node.scrollIntoView === 'function') {
+    node.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }
+}
+
 async function openConversation(id) {
   replyTarget.value = null
   stickBottom.value = true
+  suppressAutoScroll.value = false
+  clearHighlight()
   await chat.selectConversation(id)
   scrollToBottom(true)
+}
+
+/** 搜索 / 筛选结果点击：加载目标消息上下文，滚动到该消息并高亮提示。 */
+async function handleJump({ conversationId, messageId }) {
+  const targetId = Number(messageId)
+  if (!conversationId || !targetId) return
+  replyTarget.value = null
+  if (typeof window !== 'undefined' && window.innerWidth < 1024) searchPanelOpen.value = false
+  clearHighlight()
+  stickBottom.value = false
+  suppressAutoScroll.value = true
+  try {
+    const ok = await chat.jumpToMessage(Number(conversationId), targetId)
+    if (!ok || Number(chat.activeId) !== Number(conversationId)) return
+    highlightMessageId.value = targetId
+    await nextTick()
+    scrollToHighlighted(targetId)
+    highlightTimer = setTimeout(() => {
+      highlightMessageId.value = null
+      highlightTimer = null
+    }, 4000)
+  } finally {
+    suppressAutoScroll.value = false
+  }
+}
+
+/** 从历史上下文回到最新消息并标记已读。 */
+async function backToLatestAndScroll() {
+  clearHighlight()
+  stickBottom.value = true
+  await chat.backToLatest()
+  scrollToBottom(true)
+}
+
+function toggleSearchPanel() {
+  searchPanelOpen.value = !searchPanelOpen.value
 }
 
 /** 加载更早消息并保持视口锚定（ prepend 后补偿滚动高度，避免画面跳动）。 */
@@ -128,6 +190,8 @@ function retryMessage(message) {
 function backToList() {
   chat.activeId = null
   replyTarget.value = null
+  searchPanelOpen.value = false
+  clearHighlight()
 }
 
 function setReply(message) {
@@ -146,8 +210,11 @@ function cancelReply() {
 async function handleSendText(text) {
   const replyToId = replyTarget.value?.id || 0
   replyTarget.value = null
+  clearHighlight()
   stickBottom.value = true
   try {
+    // 历史上下文模式下发送：先回到最新消息，避免新消息与上下文窗口之间出现断档
+    await chat.ensureAtLatest()
     await chat.sendText(text, { replyToId })
     scrollToBottom(true)
   } catch {
@@ -158,8 +225,10 @@ async function handleSendText(text) {
 async function handleSendFile({ fileId, caption }) {
   const replyToId = replyTarget.value?.id || 0
   replyTarget.value = null
+  clearHighlight()
   stickBottom.value = true
   try {
+    await chat.ensureAtLatest()
     await chat.sendFile(fileId, { caption, replyToId })
     scrollToBottom(true)
   } catch {
@@ -201,26 +270,31 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('keydown', onKeydown)
+  if (highlightTimer) clearTimeout(highlightTimer)
 })
 
 watch(
   () => messages.value.length,
   (next, prev) => {
-    if (next > prev) scrollToBottom(false)
+    if (next > prev && !suppressAutoScroll.value && !highlightMessageId.value) scrollToBottom(false)
   },
 )
 
 watch(
   () => chat.loadingMessages,
   (loading) => {
-    if (!loading && chat.activeId && messages.value.length) scrollToBottom(true)
+    if (loading || !chat.activeId || !messages.value.length) return
+    if (suppressAutoScroll.value || highlightMessageId.value) return
+    scrollToBottom(true)
   },
 )
 
 watch(
   () => chat.activeId,
-  () => {
+  (id, prev) => {
     replyTarget.value = null
+    if (suppressAutoScroll.value || Number(id) === Number(prev)) return
+    clearHighlight()
   },
 )
 </script>
@@ -236,7 +310,7 @@ watch(
       <p v-else>当前账号没有使用聊天的权限（chat:read），请联系管理员。</p>
     </div>
 
-    <div v-else class="flex min-h-0 flex-1">
+    <div v-else class="relative flex min-h-0 flex-1">
       <!-- 左：会话列表 -->
       <aside
         class="min-h-0"
@@ -263,7 +337,9 @@ watch(
       <section class="min-h-0 min-w-0 flex-1" :class="chat.activeId ? 'flex' : 'hidden lg:flex'">
         <div v-if="activeConv" class="flex h-full min-h-0 w-full flex-col bg-base-200/30">
           <!-- 会话头部 -->
-          <header class="flex shrink-0 items-center gap-2 border-b border-base-300 bg-base-100 px-3 py-2">
+          <header
+            class="flex shrink-0 items-center gap-2 border-b border-base-300 bg-base-100 px-3 py-2"
+          >
             <button
               type="button"
               class="btn btn-ghost btn-sm btn-square lg:hidden"
@@ -277,6 +353,18 @@ watch(
               <h2 class="truncate text-sm font-semibold">{{ activeConv.name || '私聊' }}</h2>
               <p class="truncate text-[11px] text-base-content/50">{{ subtitle }}</p>
             </div>
+            <!-- 聊天记录搜索与筛选（搜索 / 按日期 / 文件） -->
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm btn-square"
+              :class="searchPanelOpen ? 'bg-base-200 text-primary' : ''"
+              v-tooltip="'搜索与筛选聊天记录'"
+              aria-label="搜索与筛选聊天记录"
+              :aria-expanded="searchPanelOpen"
+              @click="toggleSearchPanel"
+            >
+              <Icon name="search" :size="16" />
+            </button>
             <!-- 通话入口预留（M9 语音 / 视频规划）：当前仅展示能力占位 -->
             <button
               type="button"
@@ -301,8 +389,15 @@ watch(
           </header>
 
           <!-- 消息滚动区 -->
-          <div ref="scrollerRef" class="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4" @scroll="onScroll">
-            <div v-if="chat.messagesError" class="mb-3 rounded-box border border-error/30 bg-error/10 px-3 py-2 text-xs text-error">
+          <div
+            ref="scrollerRef"
+            class="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4"
+            @scroll="onScroll"
+          >
+            <div
+              v-if="chat.messagesError"
+              class="mb-3 rounded-box border border-error/30 bg-error/10 px-3 py-2 text-xs text-error"
+            >
               {{ chat.messagesError }}
             </div>
             <div v-if="chat.activeHasMore" class="mb-3 flex justify-center">
@@ -318,7 +413,10 @@ watch(
               </button>
             </div>
 
-            <div v-if="chat.loadingMessages && !messages.length" class="py-10 text-center text-xs opacity-60">
+            <div
+              v-if="chat.loadingMessages && !messages.length"
+              class="py-10 text-center text-xs opacity-60"
+            >
               <span class="loading loading-dots loading-md"></span>
               正在加载消息…
             </div>
@@ -330,7 +428,17 @@ watch(
               <p>还没有消息，发一句问候开始聊天吧</p>
             </div>
             <div v-else class="flex flex-col gap-3">
-              <div v-for="(msg, idx) in messages" :key="msg.id || msg.client_msg_id || idx" class="group/msg">
+              <div
+                v-for="(msg, idx) in messages"
+                :key="msg.id || msg.client_msg_id || idx"
+                :data-message-id="msg.id || undefined"
+                class="group/msg rounded-2xl transition-all duration-300"
+                :class="
+                  highlightMessageId && Number(msg.id) === highlightMessageId
+                    ? '-mx-1.5 bg-warning/10 px-1.5 py-1 ring-2 ring-warning/70'
+                    : ''
+                "
+              >
                 <!-- 日期分隔条（对标 Nextcloud Talk 按天分组） -->
                 <div
                   v-if="dayLabelFor(idx)"
@@ -351,16 +459,53 @@ watch(
                   @retry="retryMessage"
                 />
               </div>
+              <!-- 历史上下文模式尾部：可继续向后加载更新消息 -->
+              <div
+                v-if="chat.activeHasNewer"
+                class="flex flex-col items-center gap-1.5 pb-1 text-center"
+              >
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-xs"
+                  :disabled="chat.loadingNewer"
+                  @click="chat.loadNewer()"
+                >
+                  <span v-if="chat.loadingNewer" class="loading loading-spinner loading-xs"></span>
+                  <Icon v-else name="chevron-down" :size="13" />
+                  {{ chat.loadingNewer ? '加载中…' : '加载更新消息' }}
+                </button>
+                <p class="text-[11px] text-base-content/45">
+                  正在查看历史消息，点击「回到最新消息」可同步新消息
+                </p>
+              </div>
             </div>
           </div>
 
+          <!-- 历史上下文模式提示条：一键回到最新并标记已读 -->
+          <div
+            v-if="chat.activeHasNewer"
+            class="flex shrink-0 items-center justify-center gap-2 border-t border-base-200 bg-base-100/90 px-3 py-1.5"
+          >
+            <span class="text-[11px] text-base-content/50">正在查看历史消息</span>
+            <button type="button" class="btn btn-primary btn-xs" @click="backToLatestAndScroll">
+              <Icon name="arrow-down" :size="13" />
+              回到最新消息
+            </button>
+          </div>
+
           <!-- 正在输入提示 -->
-          <div v-if="typingText" class="px-4 pb-1 text-[11px] text-base-content/50">{{ typingText }}</div>
+          <div v-if="typingText" class="px-4 pb-1 text-[11px] text-base-content/50">
+            {{ typingText }}
+          </div>
 
           <ChatComposer
             :reply-target="replyTarget"
             :disabled="!canWrite"
-            :placeholder="canWrite ? '输入消息，Enter 发送，Shift+Enter 换行' : '当前账号仅有只读权限，无法发送消息'"
+            :placeholder="
+              canWrite
+                ? '输入消息，Enter 发送，Shift+Enter 换行'
+                : '当前账号仅有只读权限，无法发送消息'
+            "
             @send="handleSendText"
             @send-file="handleSendFile"
             @typing="handleTyping"
@@ -391,6 +536,15 @@ watch(
           </button>
         </div>
       </section>
+
+      <!-- 右侧：聊天记录搜索与筛选（窄屏覆盖整页，宽屏并排显示） -->
+      <ChatSearchPanel
+        v-if="searchPanelOpen && activeConv"
+        :conversation="activeConv"
+        class="absolute inset-0 z-30 lg:static lg:z-auto lg:w-80 lg:shrink-0 xl:w-96"
+        @close="searchPanelOpen = false"
+        @jump="handleJump"
+      />
     </div>
 
     <NewChatDialog

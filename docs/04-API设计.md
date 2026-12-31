@@ -281,7 +281,7 @@ HTTP 配合：400 参数 / 401 认证 / 403 权限 / 404 不存在 / 409 冲突 
 
 > **M1 已实现**：`/admin/users` 全部端点（列表支持 `page/page_size/keyword/status`）、`/admin/roles` 全部端点与 `GET /admin/permissions`（返回 14 项权限目录 `{ resource, action, name, group }`）。创建用户密码留空时返回 `initial_password`（仅本次可见）且 `must_change_password=true`；禁用用户或重置密码会吊销其全部会话；越权返回 HTTP 403 + `code 30002`。`/admin/storages` 已在 M5 实现（见 §3.9.1）。
 
-> **M6 已实现（2026-12-29）**：`GET /admin/dashboard`（用户 / 文件 / 回收站 / 分享 / 任务统计 + 存储策略用量分布 + 最近登录 5 条 + 最近审计 10 条）、`GET|PUT /admin/settings`（可写键：`site.name` / `site.logo` / `auth.register_mode` / `auth.password_min_length` / `quota.default_bytes` / `trash.retention_days` / `share.default_expire_days` / `share.max_downloads`；数据库优先、`config.yml` 回退热生效）、`GET /admin/audit-logs`（`action` / `user_id` / 时间范围 / 分页）、`GET /admin/audit-logs/export`（CSV 带 BOM，响应为 `text/csv` 而非 JSON 信封）、`GET /admin/login-logs`、`GET /admin/tasks`（query `type` / `status`）。
+> **M6 已实现（2026-12-29）**：`GET /admin/dashboard`（用户 / 文件 / 回收站 / 分享 / 任务统计 + 存储策略用量分布 + 最近登录 5 条 + 最近审计 10 条）、`GET|PUT /admin/settings`（可写键：`site.name` / `site.logo` / `site.vditor_cdn` / `auth.register_mode` / `auth.password_min_length` / `quota.default_bytes` / `trash.retention_days` / `share.default_expire_days` / `share.max_downloads`；数据库优先、`config.yml` 回退热生效）、`GET /admin/audit-logs`（`action` / `user_id` / 时间范围 / 分页）、`GET /admin/audit-logs/export`（CSV 带 BOM，响应为 `text/csv` 而非 JSON 信封）、`GET /admin/login-logs`、`GET /admin/tasks`（query `type` / `status`）。
 
 > **邀请码管理（2026-12-30）**：`GET /admin/invite-codes?status=unused|used&page=&page_size=` 返回 `{items:[{id,code,status,created_by,created_by_username,used_by,used_by_username,used_at,used_ip,used_ip_location,note,created_at,updated_at}],total,page,page_size}`；审计日志导出 CSV 在 `IP` 后增加 `IP位置` 列。`POST /admin/invite-codes {count, note}` 按 UUID 生成（count 默认 1、上限 20）；`DELETE /admin/invite-codes/:id` 仅删除未使用邀请码（已使用返回 400/90001）。注册时邀请码校验失败或已被使用返回 `10007`；使用人与使用时间写入 `invite_codes` 表。
 
@@ -289,6 +289,7 @@ HTTP 配合：400 参数 / 401 认证 / 403 权限 / 404 不存在 / 409 冲突 
 
 > **M7 邮箱体系（2026-12-30）**：
 > - **管理后台邮箱配置**：`GET|PUT /admin/settings` 新增键 `mail.enabled` / `mail.host` / `mail.port` / `mail.user` / `mail.password` / `mail.from` / `mail.ssl`（数据库设置优先、`config.yml` 回退，热生效）；响应只回传 `mail_password_set`（不返回密码明文，密码使用主密钥加密存储），更新时 `mail_password` 省略或留空表示保持已保存密码不变。`POST /admin/settings/mail/test {to}` 使用已保存配置发送测试邮件。
+> - **Vditor 资源加载模式（2026-12-31）**：`GET|PUT /admin/settings` 新增 `vditor_cdn`（默认 `/vditor` 本地自托管；可设为 `https://unpkg.com/vditor@<版本号>` 等线上 CDN，或 `http://` 内网镜像；也可写 `/` 开头的站内路径）。校验规则：仅接受单个 `/` 开头的站内路径或 `http(s)://host...` 地址，去掉末尾 `/`，拒绝 `javascript:`、协议相对 `//`、带 userinfo / query / fragment 或空白引号尖括号的值（非法返回参数错误 `90001`）。保存后热生效：`/api/v1/system/info` 的 `vditor_cdn` 立即变化，SPA 页面的 CSP 自动把 CDN 源追加到 `script-src` / `style-src` / `img-src` / `media-src` / `font-src` / `connect-src`；切回 `/vditor` 即恢复仅同源策略。`https://unpkg.com/vditor@*` 视为「unpkg 公共 CDN」预设：前端归一化为当前内置 Vditor 版本（构建期从 `node_modules/vditor/package.json` 注入，v4.0.1 对应 `https://unpkg.com/vditor@4.0.1`），升级 vditor 后旧库值无需手工修改即自动跟随。
 > - **忘记密码（邮箱验证码）**：`POST /auth/password/forgot {identifier}` 向账号绑定邮箱发送 6 位验证码（10 分钟有效、60 秒内不可重发、最多尝试 5 次；账号不存在/未绑定邮箱静默返回成功防枚举）；`POST /auth/password/reset {identifier, code, new_password}` 校验验证码后重置密码并吊销该用户全部 refresh token。管理员关闭邮箱服务时两个接口返回 400/`10010`。
 > - **邮箱二次验证**：用户资料新增 `email_2fa_enabled`（迁移 `000011_email_2fa`）；`POST /users/me/2fa/email/send` 发送开启确认码、`POST /users/me/2fa/email/enable {code}` 开启、`POST /users/me/2fa/email/disable {password}` 关闭。开启后登录 `POST /auth/login` 除 `totp_code` 外也接受 `email_code`（与 TOTP 任一通过即可）；`POST /auth/2fa/email/send {username, password}` 校验账号密码后向绑定邮箱发送登录验证码，返回 `{sent, masked_email}`。更换或清空绑定邮箱会自动关闭邮箱二次验证；管理员关闭邮箱服务时登录不再要求邮箱验证码，避免用户被锁死。
 > - **新增错误码**：`10009` 邮箱验证码错误或已过期、`10010` 邮箱服务未开启、`10011` 账号未绑定邮箱、`10012` 邮件发送失败、`10013` 验证码发送过于频繁。
@@ -296,7 +297,7 @@ HTTP 配合：400 参数 / 401 认证 / 403 权限 / 404 不存在 / 409 冲突 
 ### 3.11 系统
 GET /healthz（DB ping）；GET /api/v1/system/info（站点名/Logo/版本/注册模式/密码最小长度/邮箱服务是否开启，公开）。
 
-> `/api/v1/system/info` 返回 `{ site_name, site_logo, version, register_mode, invite_required, password_min_length, mail_enabled }`；登录 / 注册页据此展示站点名并判断注册入口与邀请码字段，`mail_enabled=true` 时开放「忘记密码」与邮箱验证码登录入口。
+> `/api/v1/system/info` 返回 `{ site_name, site_logo, vditor_cdn, version, register_mode, invite_required, password_min_length, mail_enabled }`；登录 / 注册页据此展示站点名并判断注册入口与邀请码字段，`mail_enabled=true` 时开放「忘记密码」与邮箱验证码登录入口；`vditor_cdn` 为当前生效的 Vditor 运行时资源地址（默认 `/vditor` 本地自托管，或 `https://unpkg.com/vditor@<版本号>` 等 CDN，见 `GET|PUT /admin/settings` 的 `vditor_cdn`）。
 
 ### 3.12 WebDAV `/webdav`
 
@@ -322,7 +323,7 @@ GET /healthz（DB ping）；GET /api/v1/system/info（站点名/Logo/版本/注�
 - **审计**：PUT 记 `file.webdav_put`（含 `overwrite` / `dedup`），建目录 / 删除 / 移动 / 重命名沿用 `file.create_folder` / `file.delete` / `file.move` / `file.update` 审计。
 - **已知限制**：配额不足 / 单文件超限时 PUT 的 `Close` 返回错误，受 `x/net/webdav` 实现所限客户端收到 405（而非 507），不会留下文件元数据；临时文件目录 `upload.temp_dir/webdav` 超过 24 小时的残留由 `clean_uploads` 周期任务清理。
 
-### 3.13 即时聊天 `/chat`（M8，2026-12-30）
+### 3.13 即时聊天 `/chat`（M8，2026-12-30；2026-12-31 新增历史搜索 / 筛选 / 消息上下文）
 
 所有 REST 接口需登录并校验权限点；服务层再校验 `chat.enabled` 总开关（关闭返回 403 / `91001`）与会话成员身份（非成员返回 403 / `91003`）。响应用统一 JSON 信封。
 
@@ -335,12 +336,19 @@ GET /healthz（DB ping）；GET /api/v1/system/info（站点名/Logo/版本/注�
 | PUT | `/chat/conversations/:id` | `chat:write` | 群主 / 管理员改名、`add_member_ids`、`remove_member_ids`（不可移除群主）；广播 `conversation.updated` |
 | DELETE | `/chat/conversations/:id` | `chat:write` | 群聊：群主解散（写审计 `chat.dissolve`，广播 `removed+dissolved`）；成员退出（`removed`）。单聊：退出并可被重新拉起恢复 |
 | GET | `/chat/conversations/:id/messages?before_id=&after_id=&limit=` | `chat:read` | `after_id>0` 为断线增量补齐（升序）；否则按 `before_id` 向前分页（`limit` 默认 50、上限 100，`has_more` 表示还有更早） |
+| GET | `/chat/conversations/:id/messages/:message_id/context?limit=` | `chat:read` | 消息上下文（对标 Nextcloud Talk `GET /chat/{token}/{messageId}/context`）：返回目标消息及前后各最多 `limit` 条（默认 25、上限 50），按 id 升序 `{target_id, items, has_more_before, has_more_after}`；目标消息须属于该会话且未撤回 / 删除，否则 404 / `91002`（非成员 403 / `91003`） |
+| GET | `/chat/messages/search?keyword=&conversation_id=&from=&to=&sender_id=&type=&filename=&file_id=&before_id=&limit=` | `chat:read` | 聊天记录搜索 / 筛选（对标 Nextcloud Talk 消息搜索的 term / since / until / person / conversation 过滤）：按消息 id 倒序返回 `{items:[{message, conversation_id, conversation_name, conversation_type, snippet, matched_field}], has_more}`；`before_id` 游标翻页，`limit` 默认 30、上限 100 |
 | POST | `/chat/conversations/:id/messages` | `chat:write` | body `{type:'text'|'file', content?, file_id?, reply_to_id?, client_msg_id?}`；文本 ≤4000 字符（`91005`）；`client_msg_id` 幂等；每用户限流（`91006`）；成功广播 `message.new` 并返回消息 DTO |
 | POST | `/chat/conversations/:id/read` | `chat:write` | body `{message_id}`；已读位置只前进不回退，广播 `read` 并返回 `{last_read_message_id, unread_count}` |
 | POST | `/chat/ws-ticket` | `chat:read` | 签发一次性 WS ticket `{ticket, expires_in:30, expires_at}`（内存保存，30 秒有效，消费即失效，重复使用返回 401 / `91004`） |
 | GET | `/chat/ws?ticket=` | ticket | WebSocket 握手（不走 JWT 中间件，避免 token 进日志 / URL）。见 §5 |
 | GET | `/chat/files/:id?uid=&sig=` | 签名 + 成员校验 | 聊天文件消息内容访问（`<img>` / `<a>` 无法带 Bearer）；`sig=HMAC("chat-file:uid:fileID")`，服务层校验签名与会话成员身份，且目标文件仍须满足非隐私 / 非回收站等条件 |
 
+- **聊天记录搜索与筛选（2026-12-31，对标 Nextcloud Talk）**：
+  - **范围**：指定 `conversation_id` 时校验调用者为该会话有效成员（非成员 403 / `91003`、会话不存在 404 / `91002`）；省略 `conversation_id` 为全局搜索，仅检索调用者当前仍为有效成员（`conversation_members.left_at IS NULL`）的全部会话，并返回 `conversation_name`（单聊为对方展示名、群聊为群名）与 `conversation_type`。
+  - **条件**：`keyword` 不区分大小写模糊匹配消息内容**或文件名**（≤100 字符；`%`、`_` 作为字面量转义，转义符 `!`，三方言通用）；`filename` 仅匹配文件消息的文件名（≤120 字符，与 `type=text` 互斥）；`type` 仅支持 `text` / `file`（`all` 或留空为全部）；`sender_id` 按发送者筛选；`file_id` 按引用的文件精确筛选；`from` / `to` 为闭区间时间范围，支持 RFC3339、`YYYY-MM-DD HH:mm:ss`、`YYYY-MM-DD`（无时区按服务器本地时区解释，仅日期时 `to` 取当天 23:59:59）；全部条件省略时等价于按 id 倒序分页浏览历史记录。参数不合法统一 400 / `90001`。
+  - **结果**：排除已撤回 / 删除消息；`snippet` 为命中摘要（命中内容时围绕命中位置前后截断并加省略号，命中文件名时为文件名本身，无关键词时为折叠空白后的内容 / 文件名），`matched_field` 标识 `content` 或 `filename`；`message` 为完整消息 DTO（文件消息带签名访问 URL）。
+  - **客户端交互（Nextcloud Talk 式）**：搜索结果 / 筛选结果点击后调用上下文接口定位到目标消息并高亮；进入历史上下文模式后 `has_more_after=true` 时前端显示「加载更新消息 / 回到最新消息」，期间不自动标记新消息已读，也不把实时新消息拼入历史窗口（避免断档）；离开 / 发送消息前自动回到最新视图。
 - **文件消息 ACL**：发送时校验文件属于发送者、非文件夹、不在回收站、不在隐私子树；下载时 `PrepareChatFile` 通过 `FindFileMessageOwner` 定位引用该文件的会话并校验当前用户成员身份，再以发送者身份走现有文件下载（隐私 / 删除自动拒绝）。
 - **WS 信封**：`{v:1, type, ts, data}`。客户端 → 服务端：`message.send`（同 REST 发送字段）、`read`、`typing`、`ping`；服务端 → 客户端：`message.ack`（含 `client_msg_id`）、`message.new`、`conversation.updated`（`removed` / `dissolved` / `conversation`）、`typing`、`read`、`pong`、`error`、`auth.expired`（`reason: too_many_connections | session_invalid | server_shutdown`）。
 - **WS 权限等价（2026-12-30 加固）**：WS 上行 `message.send` 与 REST 一样强制 `chat:write`（只读用户返回 `error` / `30002` 并携带 `client_msg_id`，消息不落库）；连接握手与 5 分钟周期复核同时校验 `chat:read`。`error` 事件携带 `client_msg_id` 时前端将乐观消息标记为失败并支持原键重试（服务端幂等，不会重复落库）。

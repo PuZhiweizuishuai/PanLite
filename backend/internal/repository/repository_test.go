@@ -132,13 +132,21 @@ func TestOpenAndMigrateSQLite(t *testing.T) {
 		t.Fatal("messages.idx_messages_client_msg should exist after migration")
 	}
 
+	// 000016_chat_history_index：聊天记录日期筛选 / 上下文查询索引
+	if !db.Migrator().HasIndex("messages", "idx_messages_conv_created") {
+		t.Fatal("messages.idx_messages_conv_created should exist after migration")
+	}
+	if !db.Migrator().HasIndex("messages", "idx_messages_created_at") {
+		t.Fatal("messages.idx_messages_created_at should exist after migration")
+	}
+
 	var version int
 	var dirty bool
 	if err := sqlDB.QueryRow(`SELECT version, dirty FROM schema_migrations LIMIT 1`).Scan(&version, &dirty); err != nil {
 		t.Fatalf("query schema_migrations error = %v", err)
 	}
-	if version != 15 || dirty {
-		t.Fatalf("schema_migrations = (version=%d, dirty=%v), want (15, false)", version, dirty)
+	if version != 16 || dirty {
+		t.Fatalf("schema_migrations = (version=%d, dirty=%v), want (16, false)", version, dirty)
 	}
 
 	// 幂等：再次迁移应忽略 ErrNoChange

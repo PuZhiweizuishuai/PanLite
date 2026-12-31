@@ -213,9 +213,12 @@ type Setting struct {
 func (Setting) TableName() string { return "settings" }
 
 // 常用设置键。
+// SettingVditorCDN 为 Vditor 运行时资源加载地址：默认 "/vditor"（本地自托管），
+// 也可配置为线上 CDN（如 https://unpkg.com/vditor@4.0.1），热生效。
 const (
 	SettingSiteName       = "site.name"
 	SettingSiteLogo       = "site.logo"
+	SettingVditorCDN      = "site.vditor_cdn"
 	SettingDefaultQuota   = "quota.default_bytes"
 	SettingTrashRetention = "trash.retention_days"
 	SettingPasswordMinLen = "security.password_min_length"

@@ -1,10 +1,19 @@
+import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
 
+// 与 node_modules/vditor 版本保持一致；线上 CDN 模式据此拼接 https://unpkg.com/vditor@<version>
+const vditorVersion = JSON.parse(
+  readFileSync(new URL('./node_modules/vditor/package.json', import.meta.url), 'utf8'),
+).version
+
 export default defineConfig({
   plugins: [vue(), tailwindcss()],
+  define: {
+    __VDITOR_VERSION__: JSON.stringify(vditorVersion),
+  },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

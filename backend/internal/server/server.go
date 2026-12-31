@@ -71,7 +71,7 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger, webFS fs.FS) (*Se
 		AccessLog(logger),
 		Recovery(logger),
 		CORS(cfg.Server.CORS.AllowOrigins),
-		SecurityHeaders(),
+		SecurityHeaders(svcs.Settings),
 	)
 
 	// 运维健康检查（docs/04 §3.11）
@@ -335,6 +335,8 @@ func New(cfg *config.Config, db *gorm.DB, logger *slog.Logger, webFS fs.FS) (*Se
 			chat.PUT("/conversations/:id", RequirePermission(svcs.RBAC, "chat", "write"), chatHandler.UpdateConversation)
 			chat.DELETE("/conversations/:id", RequirePermission(svcs.RBAC, "chat", "write"), chatHandler.DeleteConversation)
 			chat.GET("/conversations/:id/messages", RequirePermission(svcs.RBAC, "chat", "read"), chatHandler.ListMessages)
+			chat.GET("/conversations/:id/messages/:message_id/context", RequirePermission(svcs.RBAC, "chat", "read"), chatHandler.GetMessageContext)
+			chat.GET("/messages/search", RequirePermission(svcs.RBAC, "chat", "read"), chatHandler.SearchMessages)
 			chat.POST("/conversations/:id/messages", RequirePermission(svcs.RBAC, "chat", "write"), chatHandler.SendMessage)
 			chat.POST("/conversations/:id/read", RequirePermission(svcs.RBAC, "chat", "write"), chatHandler.MarkRead)
 			chat.POST("/ws-ticket", RequirePermission(svcs.RBAC, "chat", "read"), chatHandler.CreateWSTicket)

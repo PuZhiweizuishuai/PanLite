@@ -4,6 +4,7 @@ import * as chatApi from '@/api/chat'
 import { useToastStore } from '@/stores/toast'
 import { useUserStore } from '@/stores/user'
 import {
+  applyMessageContext,
   buildWsUrl,
   mergeMessages,
   newClientMsgId,
@@ -27,9 +28,12 @@ export const useChatStore = defineStore('chat', () => {
   const activeId = ref(null)
   const messagesByConv = ref({})
   const hasMoreByConv = ref({})
+  // 上下文模式：通过搜索 / 筛选结果跳转到历史消息时，当前消息流之后还有更新的消息未加载（hasNewerByConv[convId] = true）
+  const hasNewerByConv = ref({})
   const loadingConversations = ref(false)
   const loadingMessages = ref(false)
   const loadingOlder = ref(false)
+  const loadingNewer = ref(false)
   const connected = ref(false)
   const connecting = ref(false)
   const conversationsError = ref('')
@@ -53,6 +57,7 @@ export const useChatStore = defineStore('chat', () => {
   )
   const activeMessages = computed(() => messagesByConv.value[activeId.value] || [])
   const activeHasMore = computed(() => Boolean(hasMoreByConv.value[activeId.value]))
+  const activeHasNewer = computed(() => Boolean(hasNewerByConv.value[activeId.value]))
   const unreadTotal = computed(() => totalUnread(conversations.value))
   const activeTypingNames = computed(() => {
     const list = typingByConv.value[activeId.value] || []
@@ -75,6 +80,7 @@ export const useChatStore = defineStore('chat', () => {
     conversations.value = conversations.value.filter((item) => item.id !== convId)
     delete messagesByConv.value[convId]
     delete hasMoreByConv.value[convId]
+    delete hasNewerByConv.value[convId]
     delete typingByConv.value[convId]
     if (activeId.value === convId) activeId.value = null
     if (dissolved) toast.info('群聊已解散')
@@ -118,6 +124,7 @@ export const useChatStore = defineStore('chat', () => {
         [convId]: mergeMessages([], res?.items || []),
       }
       hasMoreByConv.value = { ...hasMoreByConv.value, [convId]: Boolean(res?.has_more) }
+      hasNewerByConv.value = { ...hasNewerByConv.value, [convId]: false }
     } catch (err) {
       messagesError.value = err?.message || '加载消息失败'
       throw err
@@ -126,6 +133,7 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  /** 加载更早消息（上下文模式下同样可用，合并去重）。 */
   async function loadOlder(convId = activeId.value) {
     if (!convId || loadingOlder.value) return
     const current = messagesByConv.value[convId] || []
@@ -147,8 +155,88 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  /** 上下文模式下继续向后加载更新的消息（直至最新）。 */
+  async function loadNewer(convId = activeId.value) {
+    if (!convId || loadingNewer.value || !hasNewerByConv.value[convId]) return
+    const current = messagesByConv.value[convId] || []
+    const lastReal = [...current].reverse().find((msg) => Number(msg.id) > 0)
+    if (!lastReal) return
+    loadingNewer.value = true
+    messagesError.value = ''
+    try {
+      const res = await chatApi.listMessages(convId, { after_id: lastReal.id, limit: 30 })
+      messagesByConv.value = {
+        ...messagesByConv.value,
+        [convId]: mergeMessages(current, res?.items || []),
+      }
+      hasNewerByConv.value = { ...hasNewerByConv.value, [convId]: Boolean(res?.has_more) }
+    } catch (err) {
+      messagesError.value = err?.message || '加载更新消息失败'
+    } finally {
+      loadingNewer.value = false
+    }
+  }
+
+  /**
+   * 跳转到指定消息并加载其上下文（搜索结果 / 筛选结果点击定位，对标 Nextcloud Talk 消息跳转）：
+   * 调 GET /chat/conversations/:id/messages/:messageId/context，替换当前消息窗口并记录前后是否还有更多。
+   * 返回 false 表示定位失败（错误提示已展示）。
+   */
+  async function jumpToMessage(convId, messageId) {
+    if (!convId || !messageId) return false
+    if (!conversations.value.some((item) => item.id === convId)) {
+      await loadConversations()
+    }
+    if (!conversations.value.some((item) => item.id === convId)) {
+      toast.error('会话不存在或你已不是会话成员')
+      return false
+    }
+    activeId.value = convId
+    ensureConnected()
+    loadingMessages.value = true
+    messagesError.value = ''
+    try {
+      const res = await chatApi.getMessageContext(convId, Number(messageId), { limit: 25 })
+      const existing = messagesByConv.value[convId] || []
+      messagesByConv.value = {
+        ...messagesByConv.value,
+        [convId]: applyMessageContext(existing, res?.items || []),
+      }
+      hasMoreByConv.value = { ...hasMoreByConv.value, [convId]: Boolean(res?.has_more_before) }
+      hasNewerByConv.value = { ...hasNewerByConv.value, [convId]: Boolean(res?.has_more_after) }
+      return true
+    } catch (err) {
+      messagesError.value = err?.message || '加载消息上下文失败'
+      toast.error(err?.message || '定位消息失败，消息可能已被撤回')
+      return false
+    } finally {
+      loadingMessages.value = false
+    }
+  }
+
+  /** 从历史上下文返回最新消息并标记已读。 */
+  async function backToLatest(convId = activeId.value) {
+    if (!convId) return
+    try {
+      await loadLatest(convId)
+    } catch {
+      // 错误已记录在 messagesError
+      return
+    }
+    await markActiveRead(convId)
+  }
+
+  /** 发送消息前确保处于最新消息视图（避免在历史上下文中发送造成定位错乱）。 */
+  async function ensureAtLatest(convId = activeId.value) {
+    if (convId && hasNewerByConv.value[convId]) {
+      await backToLatest(convId)
+    }
+  }
+
   async function markActiveRead(convId = activeId.value) {
     if (!convId) return
+    // 正在查看历史上下文（后面还有未加载的新消息）时不自动标记已读，避免把未看到的新消息标为已读
+    if (hasNewerByConv.value[convId]) return
     const conv = conversations.value.find((item) => item.id === convId)
     if (!conv) return
     const lastId = Number(conv.last_message_id) || 0
@@ -168,7 +256,8 @@ export const useChatStore = defineStore('chat', () => {
     activeId.value = convId
     if (!convId) return
     ensureConnected()
-    if (!messagesByConv.value[convId]) {
+    // 首次进入或此前停留在历史上下文（hasNewerByConv）时加载最新消息并回到最新视图
+    if (!messagesByConv.value[convId] || hasNewerByConv.value[convId]) {
       try {
         await loadLatest(convId)
       } catch {
@@ -270,6 +359,8 @@ export const useChatStore = defineStore('chat', () => {
     const entries = Object.entries(messagesByConv.value)
     for (const [convKey, list] of entries) {
       const convId = Number(convKey)
+      // 历史上下文视图不自动补齐最新消息（避免出现断档），返回最新时由 loadLatest 重新拉取
+      if (hasNewerByConv.value[convId]) continue
       const lastReal = [...(list || [])].reverse().find((msg) => Number(msg.id) > 0)
       if (!lastReal) continue
       try {
@@ -282,7 +373,11 @@ export const useChatStore = defineStore('chat', () => {
         // 单个会话补齐失败不影响其它会话
       }
     }
-    if (activeId.value && typeof document !== 'undefined' && document.visibilityState !== 'hidden') {
+    if (
+      activeId.value &&
+      typeof document !== 'undefined' &&
+      document.visibilityState !== 'hidden'
+    ) {
       markActiveRead(activeId.value)
     }
   }
@@ -318,7 +413,8 @@ export const useChatStore = defineStore('chat', () => {
         const convId = data.conversation_id
         const message = data.message
         if (!convId || !message) return
-        if (messagesByConv.value[convId]) {
+        const inContextView = Boolean(hasNewerByConv.value[convId])
+        if (messagesByConv.value[convId] && !inContextView) {
           mergeIncoming(convId, [message])
         }
         // 会话不在本地列表（如被拉入新群 / 单聊身份恢复）：拉取会话元数据补齐
@@ -330,6 +426,7 @@ export const useChatStore = defineStore('chat', () => {
         }
         const isActiveVisible =
           convId === activeId.value &&
+          !inContextView &&
           (typeof document === 'undefined' || document.visibilityState !== 'hidden')
         const fromMe = isMe(message.sender_id)
         applyMessageToConversation(convId, message, {
@@ -641,12 +738,14 @@ export const useChatStore = defineStore('chat', () => {
     activeId.value = null
     messagesByConv.value = {}
     hasMoreByConv.value = {}
+    hasNewerByConv.value = {}
     conversationsError.value = ''
     messagesError.value = ''
     typingByConv.value = {}
     loadingConversations.value = false
     loadingMessages.value = false
     loadingOlder.value = false
+    loadingNewer.value = false
     manualClose = false
     reconnectAttempt = 0
   }
@@ -656,9 +755,11 @@ export const useChatStore = defineStore('chat', () => {
     activeId,
     messagesByConv,
     hasMoreByConv,
+    hasNewerByConv,
     loadingConversations,
     loadingMessages,
     loadingOlder,
+    loadingNewer,
     connected,
     connecting,
     conversationsError,
@@ -667,13 +768,18 @@ export const useChatStore = defineStore('chat', () => {
     activeConversation,
     activeMessages,
     activeHasMore,
+    activeHasNewer,
     activeTypingNames,
     unreadTotal,
     loadConversations,
     loadLatest,
     loadOlder,
+    loadNewer,
     markActiveRead,
     selectConversation,
+    jumpToMessage,
+    backToLatest,
+    ensureAtLatest,
     ensureConnected,
     resume,
     disconnect,

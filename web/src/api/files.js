@@ -1,4 +1,9 @@
 import http, { getAccessToken } from '@/api/http'
+import {
+  clearPrivacySession,
+  getActivePrivacyToken,
+  renewPrivacySession,
+} from '@/api/privacyToken'
 
 /**
  * 文件 / 文件夹 / 回收站 / 上传 / 预览接口封装（docs/04 §3.3、§3.4、§3.6）。
@@ -152,17 +157,46 @@ function triggerBlobDownload(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1500)
 }
 
+/**
+ * 带鉴权的二进制请求：与 axios 拦截器保持一致，同时注入 Bearer 与隐私空间解锁令牌
+ * （X-Privacy-Token），并在响应头带有滑动续期令牌时更新本地隐私会话。
+ */
 async function authFetch(url, options = {}) {
   const headers = new Headers(options.headers || {})
   const token = getAccessToken()
-  if (token) headers.set('Authorization', `Bearer ${token}`)
-  return fetch(url, { ...options, headers })
+  if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
+  if (!headers.has('X-Privacy-Token')) {
+    const privacyToken = getActivePrivacyToken()
+    if (privacyToken) headers.set('X-Privacy-Token', privacyToken)
+  }
+  const res = await fetch(url, { ...options, headers })
+  const renewedPrivacy = res.headers?.get?.('x-privacy-token')
+  if (renewedPrivacy) renewPrivacySession(renewedPrivacy)
+  return res
 }
 
-/** 下载单个文件（带 Bearer，响应为 attachment）。 */
+/** 从失败响应中提取后端业务错误信息（统一响应结构 { code, message }）。 */
+async function readFetchError(res, fallback) {
+  let message = fallback
+  let code = -1
+  try {
+    const body = await res.clone().json()
+    if (body?.message) message = body.message
+    if (typeof body?.code === 'number') code = body.code
+  } catch {
+    // 非 JSON 响应保留默认提示
+  }
+  if (code === 70004) clearPrivacySession()
+  const err = new Error(message)
+  err.code = code
+  err.status = res.status
+  return err
+}
+
+/** 下载单个文件（带 Bearer 与隐私解锁令牌，响应为 attachment）。 */
 export async function downloadFile(file) {
   const res = await authFetch(`/api/v1/files/${file.id}/download`)
-  if (!res.ok) throw new Error(`下载失败（HTTP ${res.status}）`)
+  if (!res.ok) throw await readFetchError(res, `下载失败（HTTP ${res.status}）`)
   const blob = await res.blob()
   triggerBlobDownload(blob, filenameFromHeaders(res.headers, file.name))
 }
@@ -177,7 +211,7 @@ export async function downloadZip(ids, { onProgress } = {}) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ids }),
   })
-  if (!res.ok) throw new Error(`打包失败（HTTP ${res.status}）`)
+  if (!res.ok) throw await readFetchError(res, `打包失败（HTTP ${res.status}）`)
   const ct = res.headers.get('content-type') || ''
   if (ct.includes('application/json')) {
     const env = await res.json()
@@ -190,7 +224,7 @@ export async function downloadZip(ids, { onProgress } = {}) {
       await new Promise((resolve) => setTimeout(resolve, attempt < 3 ? 800 : 2000))
       const check = await authFetch(`/api/v1/files/zip/${taskId}`)
       if (check.status === 409) continue
-      if (!check.ok) throw new Error(`打包任务失败（HTTP ${check.status}）`)
+      if (!check.ok) throw await readFetchError(check, `打包任务失败（HTTP ${check.status}）`)
       const blob = await check.blob()
       triggerBlobDownload(blob, filenameFromHeaders(check.headers, 'panlite-files.zip'))
       return

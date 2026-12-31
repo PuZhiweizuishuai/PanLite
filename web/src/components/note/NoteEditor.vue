@@ -14,6 +14,7 @@ import { useToastStore } from '@/stores/toast'
 import { useUIStore } from '@/stores/ui'
 import { formatBytes, formatDateTime } from '@/utils/format'
 import { extractNoteFileIds, mergeNoteFileRefs } from '@/utils/noteFiles'
+import { prepareVditor } from '@/utils/vditorCdn'
 
 /**
  * 便签编辑器（docs/05 §5）：Vditor 即时渲染 + 1.5s 防抖自动保存 + 本地草稿兜底 + 附件上传 + 引入网盘文件 + 导出。
@@ -467,11 +468,13 @@ async function initEditor(note) {
   try {
     const mod = await import('vditor')
     await import('vditor/dist/index.css')
+    // 按系统设置解析 Vditor 资源地址（本地 /vditor 或线上 CDN）并预载图标脚本
+    const cdn = await prepareVditor()
     if (seq !== initSeq || disposed || !editorEl.value) return
     const Vditor = mod.default || mod
     const dark = ui.theme === 'dark'
     vditor = new Vditor(editorEl.value, {
-      cdn: '/vditor',
+      cdn,
       mode: 'ir',
       theme: dark ? 'dark' : 'classic',
       icon: 'ant',

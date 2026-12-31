@@ -24,9 +24,11 @@ func NewSystemHandler(cfg *config.Config, store *repository.Store, settings *ser
 }
 
 // InfoResponse 是 GET /api/v1/system/info 的响应（登录页 / 注册页展示用）。
+// vditor_cdn 为当前生效的 Vditor 运行时资源地址（"/vditor" 本地自托管，或 CDN 地址）。
 type InfoResponse struct {
 	SiteName          string `json:"site_name"`
 	SiteLogo          string `json:"site_logo"`
+	VditorCDN         string `json:"vditor_cdn"`
 	Version           string `json:"version"`
 	RegisterMode      string `json:"register_mode"`
 	InviteRequired    bool   `json:"invite_required"`
@@ -62,9 +64,14 @@ func (h *SystemHandler) Info(c *gin.Context) {
 	if minLen <= 0 {
 		minLen = 8
 	}
+	vditorCDN := service.DefaultVditorCDN
+	if h.settings != nil {
+		vditorCDN = h.settings.VditorCDN(ctx)
+	}
 	response.OK(c, InfoResponse{
 		SiteName:          siteName,
 		SiteLogo:          logo,
+		VditorCDN:         vditorCDN,
 		Version:           version.Version,
 		RegisterMode:      registerMode,
 		InviteRequired:    registerMode == "invite",

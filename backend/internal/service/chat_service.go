@@ -30,6 +30,14 @@ const (
 	chatDefaultPageSize    = 30
 	chatMaxPageSize        = 100
 	chatDefaultSendRateQPS = 10
+
+	chatContextDefaultLimit   = 25 // 消息上下文默认前后各取条数
+	chatContextMaxLimit       = 50 // 消息上下文单方向上限
+	chatSearchMaxKeywordRunes = 100
+	chatSearchMaxFileRunes    = 120
+	chatSnippetBeforeRunes    = 18
+	chatSnippetAfterRunes     = 60
+	chatSnippetFallbackRunes  = 90
 )
 
 // ---------- DTO ----------
@@ -106,6 +114,47 @@ type ChatConversationDTO struct {
 type ChatMessageListDTO struct {
 	Items   []ChatMessageDTO `json:"items"`
 	HasMore bool             `json:"has_more"`
+}
+
+// ChatMessageContextDTO 是「消息上下文」响应（对标 Nextcloud Talk GET /chat/{token}/{messageId}/context）：
+// 返回目标消息及其前后各 limit 条消息，供搜索结果 / 筛选结果点击后跳转定位。
+type ChatMessageContextDTO struct {
+	TargetID      uint64           `json:"target_id"`
+	Items         []ChatMessageDTO `json:"items"`
+	HasMoreBefore bool             `json:"has_more_before"`
+	HasMoreAfter  bool             `json:"has_more_after"`
+}
+
+// ChatMessageSearchResultDTO 是单条消息搜索 / 筛选结果（对标 Nextcloud Talk 统一搜索消息条目）：
+// 包含消息本体、所属会话摘要（全局搜索时展示「发送者 · 会话」）与命中片段 snippet。
+type ChatMessageSearchResultDTO struct {
+	Message          ChatMessageDTO `json:"message"`
+	ConversationID   uint64         `json:"conversation_id"`
+	ConversationName string         `json:"conversation_name"`
+	ConversationType string         `json:"conversation_type"`
+	Snippet          string         `json:"snippet"`
+	MatchedField     string         `json:"matched_field"` // content（消息内容）| filename（文件名）
+}
+
+// ChatMessageSearchResultListDTO 是消息搜索 / 筛选分页响应（按消息 id 倒序，before_id 游标翻页）。
+type ChatMessageSearchResultListDTO struct {
+	Items   []ChatMessageSearchResultDTO `json:"items"`
+	HasMore bool                         `json:"has_more"`
+}
+
+// ChatMessageSearchQuery 是消息搜索 / 筛选查询参数（GET /chat/messages/search）。
+// 全部条件均为可选：keyword 为空时即按日期 / 发送者 / 类型 / 文件等条件筛选历史记录。
+type ChatMessageSearchQuery struct {
+	ConversationID uint64 // >0 限定单个会话；0 表示当前用户参与的全部会话（全局搜索）
+	Keyword        string // 关键词：消息内容或文件名模糊匹配（不区分大小写）
+	Filename       string // 文件名关键词：仅在文件消息中匹配文件名
+	SenderID       uint64
+	Type           string // text / file（all 或空表示全部）
+	FileID         uint64
+	FromRaw        string // 起始时间（含）：RFC3339 / YYYY-MM-DD HH:mm:ss / YYYY-MM-DD
+	ToRaw          string // 结束时间（含）：同上
+	BeforeID       uint64 // 游标：返回 id 小于该值的更早结果
+	Limit          int
 }
 
 // ChatWSTicketDTO 是一次性 WebSocket 连接票据。
@@ -606,6 +655,153 @@ func (s *ChatService) ListMessages(ctx context.Context, userID, convID uint64, q
 		items = append(items, *dto)
 	}
 	return &ChatMessageListDTO{Items: items, HasMore: hasMore}, nil
+}
+
+// GetMessageContext 返回目标消息前后的上下文（默认前后各 25 条，上限各 50 条），按 id 升序且包含目标消息。
+// 目标消息必须属于该会话且未删除；非成员 / 非本会话消息统一返回 91002 / 91003，避免探测。
+func (s *ChatService) GetMessageContext(ctx context.Context, userID, convID, messageID uint64, limit int) (*ChatMessageContextDTO, error) {
+	if err := s.ensureEnabled(ctx); err != nil {
+		return nil, err
+	}
+	if _, _, err := s.requireActiveMember(ctx, convID, userID); err != nil {
+		return nil, err
+	}
+	if messageID == 0 {
+		return nil, validationError("消息 ID 无效")
+	}
+	if limit <= 0 {
+		limit = chatContextDefaultLimit
+	}
+	if limit > chatContextMaxLimit {
+		limit = chatContextMaxLimit
+	}
+	target, err := s.store.Chat.FindMessageByID(ctx, messageID)
+	if err != nil {
+		if repository.IsNotFound(err) {
+			return nil, errs.ErrChatNotFound
+		}
+		return nil, err
+	}
+	if target.ConversationID != convID {
+		return nil, errs.ErrChatNotFound
+	}
+	rows, hasMoreBefore, hasMoreAfter, err := s.store.Chat.ListMessageContext(ctx, convID, messageID, limit)
+	if err != nil {
+		return nil, err
+	}
+	b := s.newMessageBuilder(ctx)
+	items := make([]ChatMessageDTO, 0, len(rows))
+	for i := range rows {
+		dto, err := b.build(&rows[i], userID)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, *dto)
+	}
+	return &ChatMessageContextDTO{
+		TargetID:      messageID,
+		Items:         items,
+		HasMoreBefore: hasMoreBefore,
+		HasMoreAfter:  hasMoreAfter,
+	}, nil
+}
+
+// SearchMessages 搜索 / 筛选聊天记录（对标 Nextcloud Talk 消息搜索的 term / since / until / person / conversation 过滤）：
+//   - 会话范围：指定 conversation_id 时校验活动成员身份；省略时检索当前用户仍为有效成员的全部会话；
+//   - 关键词：不区分大小写模糊匹配消息内容与文件名；支持通配符 % _ 的字面量搜索；
+//   - 筛选：日期范围（含两端）、发送者、消息类型（text / file）、文件名关键词、文件 ID；
+//   - 排序与翻页：按消息 id 倒序，before_id 游标向前翻页，结果条数上限 100。
+func (s *ChatService) SearchMessages(ctx context.Context, userID uint64, q ChatMessageSearchQuery) (*ChatMessageSearchResultListDTO, error) {
+	if err := s.ensureEnabled(ctx); err != nil {
+		return nil, err
+	}
+	if q.ConversationID > 0 {
+		if _, _, err := s.requireActiveMember(ctx, q.ConversationID, userID); err != nil {
+			return nil, err
+		}
+	}
+	keyword := strings.TrimSpace(q.Keyword)
+	if utf8.RuneCountInString(keyword) > chatSearchMaxKeywordRunes {
+		return nil, validationError(fmt.Sprintf("搜索关键词不能超过 %d 个字符", chatSearchMaxKeywordRunes))
+	}
+	filename := strings.TrimSpace(q.Filename)
+	if utf8.RuneCountInString(filename) > chatSearchMaxFileRunes {
+		return nil, validationError(fmt.Sprintf("文件名关键词不能超过 %d 个字符", chatSearchMaxFileRunes))
+	}
+	msgType := strings.ToLower(strings.TrimSpace(q.Type))
+	if msgType == "all" {
+		msgType = ""
+	}
+	if msgType != "" && msgType != model.ChatMessageTypeText && msgType != model.ChatMessageTypeFile {
+		return nil, validationError("消息类型筛选仅支持 text / file")
+	}
+	if filename != "" && msgType == model.ChatMessageTypeText {
+		return nil, validationError("按文件名筛选时不能同时限定仅文本消息")
+	}
+	from, err := parseChatTimeBound(q.FromRaw, false)
+	if err != nil {
+		return nil, err
+	}
+	to, err := parseChatTimeBound(q.ToRaw, true)
+	if err != nil {
+		return nil, err
+	}
+	if from != nil && to != nil && from.After(*to) {
+		return nil, validationError("开始时间不能晚于结束时间")
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = chatDefaultPageSize
+	}
+	if limit > chatMaxPageSize {
+		limit = chatMaxPageSize
+	}
+	rows, err := s.store.Chat.SearchMessages(ctx, repository.ChatMessageQuery{
+		ConversationID: q.ConversationID,
+		ViewerID:       userID,
+		Keyword:        keyword,
+		Filename:       filename,
+		SenderID:       q.SenderID,
+		Type:           msgType,
+		FileID:         q.FileID,
+		From:           from,
+		To:             to,
+		BeforeID:       q.BeforeID,
+		Limit:          limit + 1,
+	})
+	if err != nil {
+		return nil, err
+	}
+	hasMore := false
+	if len(rows) > limit {
+		hasMore = true
+		rows = rows[:limit]
+	}
+	b := s.newMessageBuilder(ctx)
+	infos := &chatConversationInfoCache{s: s, ctx: ctx, viewerID: userID, b: b, items: make(map[uint64]chatConversationInfo)}
+	// 仅按文件名筛选时，同样以文件名关键词生成命中摘要
+	snippetKeyword := keyword
+	if snippetKeyword == "" {
+		snippetKeyword = filename
+	}
+	items := make([]ChatMessageSearchResultDTO, 0, len(rows))
+	for i := range rows {
+		dto, err := b.build(&rows[i], userID)
+		if err != nil {
+			return nil, err
+		}
+		info := infos.get(rows[i].ConversationID)
+		snippet, matchedField := chatSearchSnippet(&rows[i], dto, snippetKeyword)
+		items = append(items, ChatMessageSearchResultDTO{
+			Message:          *dto,
+			ConversationID:   rows[i].ConversationID,
+			ConversationName: info.name,
+			ConversationType: info.convType,
+			Snippet:          snippet,
+			MatchedField:     matchedField,
+		})
+	}
+	return &ChatMessageSearchResultListDTO{Items: items, HasMore: hasMore}, nil
 }
 
 // SendMessage 发送消息（REST / WS 共用）：幂等、限流、文件 ACL 校验、落库、向全部有效成员广播 message.new。
@@ -1292,6 +1488,155 @@ func withoutChatID(ids []uint64, exclude uint64) []uint64 {
 		}
 	}
 	return out
+}
+
+// ---------- 搜索 / 上下文辅助 ----------
+
+// parseChatTimeBound 解析聊天搜索的时间边界参数（与日志查询 ParseLogTime 约定一致）：
+// 支持 RFC3339、YYYY-MM-DD HH:mm:ss、YYYY-MM-DD；无时区信息时按服务器本地时区解释。
+// 仅日期时：起始取当天 00:00:00，结束取当天 23:59:59.999999999（含当天）。
+func parseChatTimeBound(raw string, endOfDay bool) (*time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return &t, nil
+	}
+	if t, err := time.ParseInLocation("2006-01-02 15:04:05", raw, time.Local); err == nil {
+		return &t, nil
+	}
+	if t, err := time.ParseInLocation("2006-01-02", raw, time.Local); err == nil {
+		if endOfDay {
+			t = t.Add(24*time.Hour - time.Nanosecond)
+		}
+		return &t, nil
+	}
+	return nil, validationError("时间格式需为 RFC3339 / YYYY-MM-DD HH:mm:ss / YYYY-MM-DD")
+}
+
+// chatSearchSnippet 生成搜索 / 筛选结果的摘要片段：
+//   - 关键词命中消息内容：截取命中位置前后上下文（对标 Nextcloud Talk cutMessageToSearchResult）；
+//   - 关键词命中文件名：返回文件名本身；
+//   - 无关键词（纯筛选）：返回折叠空白后的内容（过长截断）或文件名。
+func chatSearchSnippet(msg *model.Message, dto *ChatMessageDTO, keyword string) (snippet string, matchedField string) {
+	content := ""
+	if msg.Content != nil {
+		content = *msg.Content
+	}
+	fileName := ""
+	if msg.Type == model.ChatMessageTypeFile && dto.File != nil {
+		fileName = dto.File.Name
+	}
+	kw := strings.ToLower(strings.TrimSpace(keyword))
+	if kw != "" {
+		if content != "" && strings.Contains(strings.ToLower(content), kw) {
+			return cutChatTextAround(content, kw, chatSnippetBeforeRunes, chatSnippetAfterRunes), "content"
+		}
+		if fileName != "" && strings.Contains(strings.ToLower(fileName), kw) {
+			return fileName, "filename"
+		}
+	}
+	if strings.TrimSpace(content) != "" {
+		return truncateChatText(content, chatSnippetFallbackRunes), "content"
+	}
+	if fileName != "" && fileName != "文件已失效" {
+		return fileName, "filename"
+	}
+	return "", "content"
+}
+
+// cutChatTextAround 从 text 中截取关键词 kw 首次出现位置前后 before / after 个字符，并在截断处补省略号。
+func cutChatTextAround(text, kw string, before, after int) string {
+	runes := []rune(text)
+	byteIdx := strings.Index(strings.ToLower(text), kw)
+	if byteIdx < 0 {
+		return truncateChatText(text, before+after)
+	}
+	matchRune := utf8.RuneCountInString(text[:byteIdx])
+	if matchRune > len(runes) {
+		matchRune = len(runes)
+	}
+	kwLen := utf8.RuneCountInString(kw)
+	start := matchRune - before
+	if start < 0 {
+		start = 0
+	}
+	end := matchRune + kwLen + after
+	if end > len(runes) {
+		end = len(runes)
+	}
+	out := collapseChatWhitespace(string(runes[start:end]))
+	if start > 0 {
+		out = "…" + out
+	}
+	if end < len(runes) {
+		out += "…"
+	}
+	return out
+}
+
+// truncateChatText 折叠所有空白为单个空格并按字符（rune）截断。
+func truncateChatText(text string, maxRunes int) string {
+	clean := collapseChatWhitespace(text)
+	runes := []rune(clean)
+	if maxRunes <= 0 || len(runes) <= maxRunes {
+		return clean
+	}
+	return string(runes[:maxRunes]) + "…"
+}
+
+func collapseChatWhitespace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+type chatConversationInfo struct {
+	name     string
+	convType string
+}
+
+// chatConversationInfoCache 在一次搜索请求内缓存会话展示名（单聊为对方昵称，群聊为群名），避免 N+1 查询。
+type chatConversationInfoCache struct {
+	s        *ChatService
+	ctx      context.Context
+	viewerID uint64
+	b        *chatMessageBuilder
+	items    map[uint64]chatConversationInfo
+}
+
+func (c *chatConversationInfoCache) get(convID uint64) chatConversationInfo {
+	if info, ok := c.items[convID]; ok {
+		return info
+	}
+	info := chatConversationInfo{name: "会话", convType: model.ChatConversationGroup}
+	conv, err := c.s.store.Chat.FindConversationByID(c.ctx, convID)
+	if err == nil {
+		info.convType = conv.Type
+		if conv.Type == model.ChatConversationGroup {
+			info.name = conv.Name
+			if strings.TrimSpace(info.name) == "" {
+				info.name = "群聊"
+			}
+		} else {
+			info.name = "私聊"
+			members, mErr := c.s.store.Chat.ListMembers(c.ctx, convID, false)
+			if mErr == nil {
+				for _, m := range members {
+					if m.UserID == c.viewerID {
+						continue
+					}
+					if u := c.b.user(m.UserID); u != nil {
+						info.name = chatDisplayName(u)
+					} else {
+						info.name = "已注销用户"
+					}
+					break
+				}
+			}
+		}
+	}
+	c.items[convID] = info
+	return info
 }
 
 // ---------- 简单令牌桶限流（每用户一条消息速率） ----------

@@ -36,6 +36,7 @@ func (h *AdminHandler) GetSettings(c *gin.Context) {
 type updateSettingsRequest struct {
 	SiteName               *string `json:"site_name"`
 	SiteLogo               *string `json:"site_logo"`
+	VditorCDN              *string `json:"vditor_cdn"`
 	RegisterMode           *string `json:"register_mode"`
 	DefaultQuotaBytes      *int64  `json:"default_quota_bytes"`
 	TrashRetentionDays     *int    `json:"trash_retention_days"`
@@ -68,6 +69,7 @@ func (h *AdminHandler) UpdateSettings(c *gin.Context) {
 	dto, err := h.settings.Update(c.Request.Context(), requestMeta(c), actorID, service.UpdateSettingsInput{
 		SiteName:               req.SiteName,
 		SiteLogo:               req.SiteLogo,
+		VditorCDN:              req.VditorCDN,
 		RegisterMode:           req.RegisterMode,
 		DefaultQuotaBytes:      req.DefaultQuotaBytes,
 		TrashRetentionDays:     req.TrashRetentionDays,

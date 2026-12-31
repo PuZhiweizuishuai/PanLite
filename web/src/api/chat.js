@@ -34,6 +34,20 @@ export function listMessages(id, params = {}) {
   return http.get(`/chat/conversations/${id}/messages`, { params })
 }
 
+/**
+ * 聊天记录搜索 / 筛选（docs/04 §3.13）。
+ * params: keyword, conversation_id, from, to, sender_id, type, filename, file_id, before_id, limit
+ * 省略 conversation_id 时搜索当前用户参与的全部会话。
+ */
+export function searchMessages(params = {}) {
+  return http.get('/chat/messages/search', { params })
+}
+
+/** 消息上下文（搜索结果 / 筛选结果跳转定位）：返回目标消息前后各 limit 条。 */
+export function getMessageContext(id, messageId, params = {}) {
+  return http.get(`/chat/conversations/${id}/messages/${messageId}/context`, { params })
+}
+
 /** REST 发送消息（WS 不可用时的降级通道，与 WS message.send 等价）。 */
 export function sendMessage(id, payload) {
   return http.post(`/chat/conversations/${id}/messages`, payload)

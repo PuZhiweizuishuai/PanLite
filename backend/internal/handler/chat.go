@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	"github.com/coder/websocket"
@@ -112,6 +113,54 @@ func (h *ChatHandler) ListMessages(c *gin.Context) {
 		AfterID:  parseQueryUint(c, "after_id"),
 		Limit:    parseQueryInt(c, "limit", 0),
 	})
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
+// GetMessageContext GET /api/v1/chat/conversations/:id/messages/:message_id/context?limit=：消息上下文（搜索结果跳转定位）。
+func (h *ChatHandler) GetMessageContext(c *gin.Context) {
+	convID, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	messageID, ok := parseIDParam(c, "message_id")
+	if !ok {
+		return
+	}
+	res, err := h.chat.GetMessageContext(c.Request.Context(), CurrentUser(c).ID, convID, messageID, parseQueryInt(c, "limit", 0))
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.OK(c, res)
+}
+
+// SearchMessages GET /api/v1/chat/messages/search?keyword=&conversation_id=&from=&to=&sender_id=&type=&filename=&file_id=&before_id=&limit=
+// 聊天记录搜索 / 筛选（关键词、日期范围、发送者、类型、文件名 / 文件 ID、会话范围）。
+func (h *ChatHandler) SearchMessages(c *gin.Context) {
+	q := service.ChatMessageSearchQuery{
+		Keyword:  c.Query("keyword"),
+		Filename: c.Query("filename"),
+		SenderID: parseQueryUint(c, "sender_id"),
+		Type:     c.Query("type"),
+		FileID:   parseQueryUint(c, "file_id"),
+		FromRaw:  c.Query("from"),
+		ToRaw:    c.Query("to"),
+		BeforeID: parseQueryUint(c, "before_id"),
+		Limit:    parseQueryInt(c, "limit", 0),
+	}
+	if raw := strings.TrimSpace(c.Query("conversation_id")); raw != "" {
+		id, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil || id == 0 {
+			response.Fail(c, errs.WithMessage(errs.ErrInvalidParams, "conversation_id 参数无效"))
+			return
+		}
+		q.ConversationID = id
+	}
+	res, err := h.chat.SearchMessages(c.Request.Context(), CurrentUser(c).ID, q)
 	if err != nil {
 		response.Fail(c, err)
 		return

@@ -1,6 +1,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useUIStore } from '@/stores/ui'
+import { prepareVditor } from '@/utils/vditorCdn'
 
 /**
  * 文本文件在线编辑器（基于 Vditor，编辑模式固定为 sv 源码模式）：
@@ -88,12 +89,14 @@ async function init() {
   try {
     const mod = await import('vditor')
     await import('vditor/dist/index.css')
+    // 按系统设置解析 Vditor 资源地址（本地 /vditor 或线上 CDN）并预载图标脚本
+    const cdn = await prepareVditor()
     if (seq !== initSeq || disposed || !host.value) return
     const Vditor = mod.default || mod
     const dark = ui.theme === 'dark'
     const isMarkdown = props.format === 'markdown'
     vditor = new Vditor(host.value, {
-      cdn: '/vditor',
+      cdn,
       mode: 'sv',
       theme: dark ? 'dark' : 'classic',
       icon: 'ant',

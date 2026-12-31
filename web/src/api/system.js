@@ -9,8 +9,8 @@ export function fetchHealth() {
 }
 
 /**
- * 公开系统信息（登录 / 注册页展示站点名、注册模式与密码策略）。
- * @returns {Promise<{ site_name: string, site_logo: string, version: string, register_mode: string, invite_required: boolean, password_min_length: number, mail_enabled: boolean }>}
+ * 公开系统信息（登录 / 注册页展示站点名、注册模式与密码策略；前端据此动态选择 Vditor 资源加载地址）。
+ * @returns {Promise<{ site_name: string, site_logo: string, vditor_cdn: string, version: string, register_mode: string, invite_required: boolean, password_min_length: number, mail_enabled: boolean }>}
  */
 export function fetchSystemInfo() {
   return http.get('/system/info', { skipAuth: true })

@@ -17,6 +17,7 @@ export default [
       globals: {
         ...globals.browser,
         ...globals.node,
+        __VDITOR_VERSION__: 'readonly',
       },
     },
     rules: {

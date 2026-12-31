@@ -11,6 +11,30 @@ import (
 	"panlite/internal/model"
 )
 
+// ChatMessageQuery 是聊天消息搜索 / 筛选（历史查询）的仓储层条件。
+// ConversationID>0 限定单个会话；否则按 ViewerID 限定为其当前参与的全部会话（全局搜索）。
+// 所有文本条件均为空时等价于「按 id 倒序分页浏览历史」。
+type ChatMessageQuery struct {
+	ConversationID uint64
+	ViewerID       uint64
+	Keyword        string // 关键词：匹配消息内容或文件名（不区分大小写，已去首尾空白）
+	Filename       string // 文件名关键词：仅在文件消息中匹配文件名
+	SenderID       uint64
+	Type           string // text / file；空表示全部
+	FileID         uint64
+	From           *time.Time // created_at >= From
+	To             *time.Time // created_at <= To
+	BeforeID       uint64     // 游标：仅返回 id < BeforeID 的消息（按 id 倒序翻页）
+	Limit          int
+}
+
+// escapeLikePattern 将关键词转为 LIKE 模糊匹配模式，使用 '!' 作为转义符
+// （SQLite / MySQL / PostgreSQL 通用，避免 MySQL 对反斜杠字符串字面量的特殊处理）。
+func escapeLikePattern(keyword string) string {
+	escaped := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(keyword))
+	return "%" + escaped + "%"
+}
+
 // ChatRepository 是聊天（conversations / conversation_members / messages）的数据访问层。
 type ChatRepository struct {
 	db *gorm.DB
@@ -202,6 +226,104 @@ func (r *ChatRepository) ListMessagesByIDs(ctx context.Context, ids []uint64) ([
 	var list []model.Message
 	err := r.db.WithContext(ctx).Where("id IN ? AND deleted_at IS NULL", ids).Order("id ASC").Find(&list).Error
 	return list, err
+}
+
+// ListMessageContext 返回目标消息及前后各最多 limit 条未删除消息（按 id 升序，目标消息居中）。
+// hasMoreBefore / hasMoreAfter 表示两个方向是否还有更早 / 更新的消息。
+func (r *ChatRepository) ListMessageContext(ctx context.Context, convID, messageID uint64, limit int) (items []model.Message, hasMoreBefore, hasMoreAfter bool, err error) {
+	if limit <= 0 {
+		limit = 1
+	}
+	var target model.Message
+	if err = r.db.WithContext(ctx).
+		Where("id = ? AND conversation_id = ? AND deleted_at IS NULL", messageID, convID).
+		First(&target).Error; err != nil {
+		return nil, false, false, err
+	}
+	var before []model.Message
+	if err = r.db.WithContext(ctx).
+		Where("conversation_id = ? AND deleted_at IS NULL AND id < ?", convID, messageID).
+		Order("id DESC").Limit(limit + 1).Find(&before).Error; err != nil {
+		return nil, false, false, err
+	}
+	if len(before) > limit {
+		hasMoreBefore = true
+		before = before[:limit]
+	}
+	// 倒序翻转为升序
+	for i, j := 0, len(before)-1; i < j; i, j = i+1, j-1 {
+		before[i], before[j] = before[j], before[i]
+	}
+	var after []model.Message
+	if err = r.db.WithContext(ctx).
+		Where("conversation_id = ? AND deleted_at IS NULL AND id > ?", convID, messageID).
+		Order("id ASC").Limit(limit + 1).Find(&after).Error; err != nil {
+		return nil, false, false, err
+	}
+	if len(after) > limit {
+		hasMoreAfter = true
+		after = after[:limit]
+	}
+	items = make([]model.Message, 0, len(before)+1+len(after))
+	items = append(items, before...)
+	items = append(items, target)
+	items = append(items, after...)
+	return items, hasMoreBefore, hasMoreAfter, nil
+}
+
+// SearchMessages 按条件搜索 / 筛选未删除消息，按 id 倒序返回。
+// 调用方负责完成会话成员校验与参数合法性校验；此处仍以 ViewerID 限定当前有效成员会话，
+// 防止越权检索到已退出 / 非成员会话的内容。
+func (r *ChatRepository) SearchMessages(ctx context.Context, q ChatMessageQuery) ([]model.Message, error) {
+	qb := r.db.WithContext(ctx).Table("messages AS m")
+	keyword := strings.ToLower(strings.TrimSpace(q.Keyword))
+	filename := strings.ToLower(strings.TrimSpace(q.Filename))
+
+	if q.ConversationID > 0 {
+		qb = qb.Where("m.conversation_id = ?", q.ConversationID)
+	}
+	if q.ViewerID > 0 {
+		// 仅检索当前用户仍为有效成员的会话（(conversation_id, user_id) 为主键，JOIN 不会产生重复行）
+		qb = qb.Joins("JOIN conversation_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = ? AND cm.left_at IS NULL", q.ViewerID)
+	}
+	if keyword != "" || filename != "" {
+		qb = qb.Joins("LEFT JOIN files f ON f.id = m.file_id")
+	}
+	qb = qb.Where("m.deleted_at IS NULL")
+	if q.SenderID > 0 {
+		qb = qb.Where("m.sender_id = ?", q.SenderID)
+	}
+	if q.Type != "" {
+		qb = qb.Where("m.type = ?", q.Type)
+	}
+	if q.FileID > 0 {
+		qb = qb.Where("m.file_id = ?", q.FileID)
+	}
+	if filename != "" {
+		qb = qb.Where("m.file_id IS NOT NULL AND LOWER(COALESCE(f.name, '')) LIKE ? ESCAPE '!'", escapeLikePattern(filename))
+	}
+	if keyword != "" {
+		pattern := escapeLikePattern(keyword)
+		qb = qb.Where("(LOWER(COALESCE(m.content, '')) LIKE ? ESCAPE '!' OR (m.file_id IS NOT NULL AND LOWER(COALESCE(f.name, '')) LIKE ? ESCAPE '!'))", pattern, pattern)
+	}
+	if q.From != nil {
+		qb = qb.Where("m.created_at >= ?", *q.From)
+	}
+	if q.To != nil {
+		qb = qb.Where("m.created_at <= ?", *q.To)
+	}
+	if q.BeforeID > 0 {
+		qb = qb.Where("m.id < ?", q.BeforeID)
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 30
+	}
+	var list []model.Message
+	if err := qb.Select("m.*").Order("m.id DESC").Limit(limit).Find(&list).Error; err != nil {
+		return nil, err
+	}
+	return list, nil
 }
 
 // FindFileMessageOwner 判断 fileID 是否被某会话引用且 userID 仍为该会话有效成员；

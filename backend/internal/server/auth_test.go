@@ -124,6 +124,7 @@ type testSessionList struct {
 
 type testSystemInfo struct {
 	SiteName          string `json:"site_name"`
+	VditorCDN         string `json:"vditor_cdn"`
 	RegisterMode      string `json:"register_mode"`
 	PasswordMinLength int    `json:"password_min_length"`
 	MailEnabled       bool   `json:"mail_enabled"`

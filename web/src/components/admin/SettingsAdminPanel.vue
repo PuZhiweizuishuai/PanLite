@@ -8,6 +8,7 @@ import {
 } from '@/api/admin'
 import { useToastStore } from '@/stores/toast'
 import { useUserStore } from '@/stores/user'
+import { LOCAL_VDITOR_CDN, UNPKG_VDITOR_CDN, VDITOR_VERSION, setVditorCdn } from '@/utils/vditorCdn'
 import Icon from '@/components/common/Icon.vue'
 import InviteCodesAdminPanel from '@/components/admin/InviteCodesAdminPanel.vue'
 
@@ -33,6 +34,8 @@ const testMailResult = ref('')
 const form = reactive({
   site_name: '',
   site_logo: '',
+  vditor_cdn_mode: 'local',
+  vditor_cdn_custom: '',
   register_mode: 'open',
   default_quota_bytes: 0,
   default_quota_gb: '0',
@@ -57,6 +60,17 @@ const registerModes = [
   { value: 'admin_only', label: '仅管理员创建账号' },
   { value: 'closed', label: '关闭自助注册' },
 ]
+
+// 把服务端返回的 vditor_cdn 映射为界面「资源加载方式」下拉选项
+function resolveVditorForm(cdnValue) {
+  const value = String(cdnValue ?? '').trim() || LOCAL_VDITOR_CDN
+  if (value === LOCAL_VDITOR_CDN) return { mode: 'local', custom: '' }
+  // 任何 unpkg 官方地址都归入「unpkg 公共 CDN」预设，保存后自动跟随当前内置 Vditor 版本
+  if (value === UNPKG_VDITOR_CDN || /^https:\/\/unpkg\.com\/vditor@/i.test(value)) {
+    return { mode: 'unpkg', custom: '' }
+  }
+  return { mode: 'custom', custom: value }
+}
 
 function parseQuotaInput(value) {
   const raw = String(value ?? '').trim()
@@ -166,9 +180,12 @@ async function load() {
     savedMailEnabled.value = Boolean(data.mail_enabled)
     mailPasswordSet.value = Boolean(data.mail_password_set)
     if (!testMailTo.value && currentUser.user?.email) testMailTo.value = currentUser.user.email
+    const vditorForm = resolveVditorForm(data.vditor_cdn)
     Object.assign(form, {
       site_name: data.site_name ?? 'PanLite',
       site_logo: data.site_logo ?? '',
+      vditor_cdn_mode: vditorForm.mode,
+      vditor_cdn_custom: vditorForm.custom,
       register_mode: data.register_mode ?? 'open',
       default_quota_bytes: data.default_quota_bytes ?? 0,
       default_quota_gb: bytesToQuotaInput(data.default_quota_bytes ?? 0),
@@ -204,6 +221,23 @@ async function save() {
     error.value = '站点名称长度需为 1-64 个字符'
     return
   }
+  let vditorCdn = LOCAL_VDITOR_CDN
+  if (form.vditor_cdn_mode === 'unpkg') {
+    vditorCdn = UNPKG_VDITOR_CDN
+  } else if (form.vditor_cdn_mode === 'custom') {
+    vditorCdn = form.vditor_cdn_custom.trim()
+    if (!vditorCdn) {
+      error.value = '请填写自定义 Vditor CDN 地址'
+      return
+    }
+    if (
+      vditorCdn.startsWith('//') ||
+      (!vditorCdn.startsWith('/') && !/^https?:\/\//i.test(vditorCdn))
+    ) {
+      error.value = '自定义 Vditor CDN 地址需以 https://、http:// 或单个 / 开头'
+      return
+    }
+  }
   if (form.mail_enabled) {
     if (!form.mail_host.trim()) {
       error.value = '开启邮箱服务前请填写 SMTP 服务器地址'
@@ -224,6 +258,7 @@ async function save() {
     const payload = {
       site_name: form.site_name.trim(),
       site_logo: form.site_logo.trim(),
+      vditor_cdn: vditorCdn,
       register_mode: form.register_mode,
       default_quota_bytes: quotaBytes,
       trash_retention_days: Number(form.trash_retention_days),
@@ -251,9 +286,14 @@ async function save() {
     if (!thumbnailEnabled) {
       refreshResult.value = null
     }
+    const vditorForm = resolveVditorForm(data.vditor_cdn)
+    // 当前页面立即生效：之后新打开 / 新渲染的 Vditor 编辑器与预览将使用新的资源地址
+    setVditorCdn(data.vditor_cdn)
     Object.assign(form, {
       site_name: data.site_name,
       site_logo: data.site_logo ?? '',
+      vditor_cdn_mode: vditorForm.mode,
+      vditor_cdn_custom: vditorForm.custom,
       register_mode: data.register_mode,
       default_quota_bytes: data.default_quota_bytes ?? 0,
       default_quota_gb: bytesToQuotaInput(data.default_quota_bytes ?? 0),
@@ -322,6 +362,47 @@ onMounted(load)
               />
             </label>
           </div>
+        </div>
+      </div>
+
+      <!-- 编辑器资源（Vditor） -->
+      <div class="card border border-base-300 bg-base-100 shadow-sm">
+        <div class="card-body gap-4 p-4">
+          <h2 class="card-title text-base">
+            <Icon name="markdown" :size="18" />
+            编辑器资源（Vditor）
+          </h2>
+          <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <label class="fieldset">
+              <span class="fieldset-legend text-xs">资源加载方式</span>
+              <select v-model="form.vditor_cdn_mode" class="select select-bordered w-full">
+                <option value="local">本地自托管（/vditor，内网 / 离线可用）</option>
+                <option value="unpkg">unpkg 公共 CDN（{{ UNPKG_VDITOR_CDN }}）</option>
+                <option value="custom">自定义 CDN / 资源地址</option>
+              </select>
+            </label>
+            <label v-if="form.vditor_cdn_mode === 'custom'" class="fieldset">
+              <span class="fieldset-legend text-xs">
+                自定义 Vditor 资源地址（https://… 或 / 开头的站内路径）
+              </span>
+              <input
+                v-model="form.vditor_cdn_custom"
+                type="text"
+                class="input input-bordered w-full"
+                :placeholder="`https://unpkg.com/vditor@${VDITOR_VERSION}`"
+                maxlength="512"
+                autocomplete="off"
+              />
+            </label>
+          </div>
+          <p class="text-xs text-base-content/60">
+            本地自托管：使用随应用同域打包的 Vditor 资源，不依赖外网，适合内网 / 离线部署； unpkg
+            CDN：Vditor 的 Markdown 渲染（lute）、代码高亮、图标、主题等运行时资源改为从
+            {{ UNPKG_VDITOR_CDN }}/dist/… 加载，适合公网部署（客户端需能访问
+            unpkg.com，服务端会自动在 CSP 中放行该域名）；CDN 版本号与当前内置 Vditor（{{
+              VDITOR_VERSION
+            }}）保持一致。保存后新打开的编辑器 / 预览立即生效，刷新页面后全部生效。
+          </p>
         </div>
       </div>
 
@@ -485,7 +566,10 @@ onMounted(load)
       </div>
 
       <!-- 即时聊天（仅超级管理员可控制开关） -->
-      <div v-if="currentUser.isSuperAdmin" class="card border border-base-300 bg-base-100 shadow-sm">
+      <div
+        v-if="currentUser.isSuperAdmin"
+        class="card border border-base-300 bg-base-100 shadow-sm"
+      >
         <div class="card-body gap-4 p-4">
           <h2 class="card-title text-base">
             <Icon name="chat" :size="18" />
@@ -502,7 +586,8 @@ onMounted(load)
               <span class="flex flex-col">
                 <span class="text-sm font-medium">开启即时聊天功能</span>
                 <span class="text-xs text-base-content/60">
-                  默认关闭；开启后顶栏「便签」之后会显示聊天入口，用户可发起单聊 / 群聊并发送文本与网盘文件消息；
+                  默认关闭；开启后顶栏「便签」之后会显示聊天入口，用户可发起单聊 /
+                  群聊并发送文本与网盘文件消息；
                   关闭后接口立即拒绝且在线连接会断开。仅超级管理员可修改此开关。
                 </span>
               </span>
@@ -601,7 +686,9 @@ onMounted(load)
               </span>
             </label>
             <label class="fieldset lg:col-span-2">
-              <span class="fieldset-legend text-xs">发件人邮箱（可选，默认与 SMTP 用户名相同）</span>
+              <span class="fieldset-legend text-xs"
+                >发件人邮箱（可选，默认与 SMTP 用户名相同）</span
+              >
               <input
                 v-model="form.mail_from"
                 type="email"

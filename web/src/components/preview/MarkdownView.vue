@@ -1,12 +1,14 @@
 <script setup>
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useUIStore } from '@/stores/ui'
+import { prepareVditor } from '@/utils/vditorCdn'
 
 /**
  * Vditor 只读渲染（docs/05 §6）：
  * - Markdown：富文本渲染；
  * - 代码 / 文本：按语言包成围栏代码块（语法高亮 + 行号）；
- * - Vditor 资源同域自托管（cdn: '/vditor'），JS 动态懒加载；markdown.sanitize 剥离危险 HTML。
+ * - Vditor 资源加载地址按系统设置动态切换（本地 /vditor 或线上 CDN），JS 动态懒加载；
+ *   markdown.sanitize 剥离危险 HTML。
  */
 const props = defineProps({
   content: { type: String, default: '' },
@@ -45,11 +47,13 @@ async function render() {
   try {
     const mod = await import('vditor')
     await import('vditor/dist/index.css')
+    // 按系统设置解析 Vditor 资源地址（本地 /vditor 或线上 CDN）并预载图标脚本
+    const cdn = await prepareVditor()
     if (disposed) return
     const Vditor = mod.default || mod
     const dark = ui.theme === 'dark'
     await Vditor.preview(el.value, buildMarkdown(), {
-      cdn: '/vditor',
+      cdn,
       mode: dark ? 'dark' : 'light',
       hljs: { enable: true, lineNumber: true, style: dark ? 'monokai' : 'github' },
       markdown: { sanitize: true },

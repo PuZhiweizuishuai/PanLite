@@ -100,8 +100,90 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 }
 
-// ---------- 仪表盘 / 审计日志 / 任务中心 ----------
+// ---------- Vditor 资源加载模式（本地自托管 / 线上 CDN）与 CSP 联动 ----------
 
+func TestVditorCDNSetting(t *testing.T) {
+	srv, h := newAuthTestServer(t, nil)
+	admin := adminLogin(t, srv, h)
+
+	// 默认：本地自托管 /vditor，system/info 下发默认值，CSP 保持仅同源
+	rec, env := callAPI(t, h, http.MethodGet, "/api/v1/system/info", nil, "")
+	expectOK(t, rec, env)
+	info := mustData[testSystemInfo](t, env)
+	if info.VditorCDN != "/vditor" {
+		t.Fatalf("默认 vditor_cdn = %q，期望 /vditor", info.VditorCDN)
+	}
+	rec = doRequest(t, h, http.MethodGet, "/", nil)
+	csp := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "script-src 'self';") || strings.Contains(csp, "unpkg.com") {
+		t.Fatalf("本地模式 CSP 异常: %q", csp)
+	}
+
+	// 非法值：非 http(s) 协议、协议相对地址、带 query、含空白均拒绝
+	for _, bad := range []string{
+		"javascript:alert(1)",
+		"//evil.example/vditor",
+		"https://unpkg.com/vditor@4.0.1?x=1",
+		"https://unpkg.com/vditor@4.0.1/ dist",
+	} {
+		rec, env = callAPI(t, h, http.MethodPut, "/api/v1/admin/settings", map[string]any{
+			"vditor_cdn": bad,
+		}, admin.AccessToken)
+		expectErr(t, rec, env, http.StatusBadRequest, 90001)
+	}
+
+	// 切换为 unpkg CDN：settings / system/info / SPA CSP 同步热生效
+	const unpkgCDN = "https://unpkg.com/vditor@4.0.1"
+	rec, env = callAPI(t, h, http.MethodPut, "/api/v1/admin/settings", map[string]any{
+		"vditor_cdn": unpkgCDN,
+	}, admin.AccessToken)
+	expectOK(t, rec, env)
+	updated := mustData[struct {
+		VditorCDN string `json:"vditor_cdn"`
+	}](t, env)
+	if updated.VditorCDN != unpkgCDN {
+		t.Fatalf("PUT /admin/settings vditor_cdn = %q", updated.VditorCDN)
+	}
+
+	rec, env = callAPI(t, h, http.MethodGet, "/api/v1/system/info", nil, "")
+	expectOK(t, rec, env)
+	info = mustData[testSystemInfo](t, env)
+	if info.VditorCDN != unpkgCDN {
+		t.Fatalf("system/info vditor_cdn = %q，期望 %q", info.VditorCDN, unpkgCDN)
+	}
+
+	rec = doRequest(t, h, http.MethodGet, "/", nil)
+	csp = rec.Header().Get("Content-Security-Policy")
+	for _, want := range []string{
+		"script-src 'self' https://unpkg.com",
+		"style-src 'self' 'unsafe-inline' https://unpkg.com",
+		"img-src 'self' data: blob: https://unpkg.com",
+		"media-src 'self' blob: https://unpkg.com",
+		"font-src 'self' data: https://unpkg.com",
+		"connect-src 'self' ws: wss: https://unpkg.com",
+	} {
+		if !strings.Contains(csp, want) {
+			t.Fatalf("CDN 模式 CSP 缺少 %q: %q", want, csp)
+		}
+	}
+	// API 路径仍不下发 CSP
+	if got := doRequest(t, h, http.MethodGet, "/api/v1/healthz", nil).Header().Get("Content-Security-Policy"); got != "" {
+		t.Fatalf("API 路径不应下发 CSP: %q", got)
+	}
+
+	// 切回本地模式后恢复严格同源策略
+	rec, env = callAPI(t, h, http.MethodPut, "/api/v1/admin/settings", map[string]any{
+		"vditor_cdn": "/vditor/",
+	}, admin.AccessToken)
+	expectOK(t, rec, env)
+	rec = doRequest(t, h, http.MethodGet, "/", nil)
+	csp = rec.Header().Get("Content-Security-Policy")
+	if strings.Contains(csp, "unpkg.com") || !strings.Contains(csp, "script-src 'self';") {
+		t.Fatalf("切回本地后 CSP 未恢复: %q", csp)
+	}
+}
+
+// ---------- 仪表盘 / 审计日志 / 任务中心 ----------
 func TestAdminDashboardStats(t *testing.T) {
 	srv, h := newAuthTestServer(t, nil)
 	admin := adminLogin(t, srv, h)

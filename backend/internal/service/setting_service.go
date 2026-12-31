@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -17,6 +18,9 @@ import (
 	errs "panlite/internal/pkg/errors"
 	"panlite/internal/repository"
 )
+
+// DefaultVditorCDN 是 Vditor 运行时资源的默认加载地址（本地自托管模式，随应用同域分发）。
+const DefaultVditorCDN = "/vditor"
 
 // 系统设置键（docs/04 §3.10；管理后台「系统设置」，修改后无需重启即时生效）。
 const (
@@ -70,9 +74,11 @@ func (s *SettingService) SetRBAC(rbac *auth.RBAC) {
 }
 
 // AdminSettingsDTO 是 GET /admin/settings 的响应（可见设置全集）。
+// VditorCDN 为当前生效的 Vditor 运行时资源地址（"/vditor" 本地自托管，或 https://unpkg.com/vditor@版本号 等 CDN）。
 type AdminSettingsDTO struct {
 	SiteName               string `json:"site_name"`
 	SiteLogo               string `json:"site_logo"`
+	VditorCDN              string `json:"vditor_cdn"`
 	RegisterMode           string `json:"register_mode"`
 	DefaultQuotaBytes      int64  `json:"default_quota_bytes"`
 	TrashRetentionDays     int    `json:"trash_retention_days"`
@@ -99,6 +105,7 @@ type AdminSettingsDTO struct {
 type UpdateSettingsInput struct {
 	SiteName               *string `json:"site_name"`
 	SiteLogo               *string `json:"site_logo"`
+	VditorCDN              *string `json:"vditor_cdn"`
 	RegisterMode           *string `json:"register_mode"`
 	DefaultQuotaBytes      *int64  `json:"default_quota_bytes"`
 	TrashRetentionDays     *int    `json:"trash_retention_days"`
@@ -122,6 +129,7 @@ func (s *SettingService) Get(ctx context.Context) (*AdminSettingsDTO, error) {
 	dto := &AdminSettingsDTO{
 		SiteName:               s.SiteName(ctx),
 		SiteLogo:               s.SiteLogo(ctx),
+		VditorCDN:              s.VditorCDN(ctx),
 		RegisterMode:           s.RegisterMode(ctx),
 		DefaultQuotaBytes:      defaultQuotaBytes(ctx, s.store),
 		TrashRetentionDays:     s.TrashRetentionDays(ctx),
@@ -171,6 +179,17 @@ func (s *SettingService) Update(ctx context.Context, meta RequestMeta, actorID u
 			group string
 			value any
 		}{model.SettingSiteLogo, SettingSiteNameGroup, logo})
+	}
+	if in.VditorCDN != nil {
+		cdn, ok := normalizeVditorCDN(*in.VditorCDN)
+		if !ok {
+			return nil, validationError("Vditor 资源地址仅支持本地路径（如 /vditor）或 http(s):// 开头的 CDN 地址（如 https://unpkg.com/vditor@4.0.1）")
+		}
+		updates = append(updates, struct {
+			key   string
+			group string
+			value any
+		}{model.SettingVditorCDN, SettingSiteNameGroup, cdn})
 	}
 	if in.RegisterMode != nil {
 		mode := strings.ToLower(strings.TrimSpace(*in.RegisterMode))
@@ -447,6 +466,52 @@ func (s *SettingService) SiteLogo(ctx context.Context) string {
 		return ""
 	}
 	return v
+}
+
+// normalizeVditorCDN 规范化并校验 Vditor 资源地址：
+//   - 空值 / "/vditor" → 本地自托管默认地址；
+//   - 以单个 "/" 开头的站内路径 → 允许（如 "/vditor"）；
+//   - http(s):// 开头且带 host 的 URL → 允许（如 "https://unpkg.com/vditor@4.0.1"），去掉末尾斜杠；
+//   - 其他（javascript:、协议相对地址、含空白 / 引号 / 尖括号等）→ 拒绝。
+func normalizeVditorCDN(raw string) (string, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return DefaultVditorCDN, true
+	}
+	if len(v) > 512 || strings.ContainsAny(v, " \t\r\n\"'<>\\") {
+		return "", false
+	}
+	v = strings.TrimRight(v, "/")
+	if v == "" || v == "/" {
+		return DefaultVditorCDN, true
+	}
+	if strings.HasPrefix(v, "/") {
+		if strings.HasPrefix(v, "//") {
+			return "", false
+		}
+		return v, true
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", false
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", false
+	}
+	return v, true
+}
+
+// VditorCDN 返回当前生效的 Vditor 运行时资源地址（数据库设置优先，缺失 / 非法回退本地自托管 /vditor）。
+func (s *SettingService) VditorCDN(ctx context.Context) string {
+	v, ok, err := s.store.Settings.GetString(ctx, model.SettingVditorCDN)
+	if err != nil || !ok {
+		return DefaultVditorCDN
+	}
+	cdn, valid := normalizeVditorCDN(v)
+	if !valid {
+		return DefaultVditorCDN
+	}
+	return cdn
 }
 
 // RegisterMode 返回注册模式（open / invite / admin_only / closed）。

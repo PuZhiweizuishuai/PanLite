@@ -195,3 +195,97 @@ export function newClientMsgId() {
   }
   return `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
+
+/**
+ * 将文本按关键词拆分为高亮片段（不区分大小写，支持多个命中，纯函数便于单测）。
+ * 返回 [{ text, match }]，渲染时用 <mark> 输出匹配片段，不使用 v-html。
+ */
+export function highlightParts(text = '', keyword = '') {
+  const source = String(text ?? '')
+  const kw = String(keyword ?? '').trim()
+  if (!kw) return [{ text: source, match: false }]
+  const lowerSource = source.toLowerCase()
+  const lowerKeyword = kw.toLowerCase()
+  const parts = []
+  let index = 0
+  while (index < source.length) {
+    const pos = lowerSource.indexOf(lowerKeyword, index)
+    if (pos < 0) {
+      parts.push({ text: source.slice(index), match: false })
+      break
+    }
+    if (pos > index) parts.push({ text: source.slice(index, pos), match: false })
+    parts.push({ text: source.slice(pos, pos + kw.length), match: true })
+    index = pos + kw.length
+  }
+  return parts.length ? parts : [{ text: source, match: false }]
+}
+
+/** 日期控件值 YYYY-MM-DD → 后端约定的本地时间边界（与审计日志查询一致）。 */
+export function toDateBoundary(dateStr, endOfDay = false) {
+  const raw = String(dateStr ?? '').trim()
+  if (!raw) return undefined
+  return endOfDay ? `${raw} 23:59:59` : `${raw} 00:00:00`
+}
+
+/** 日期范围是否倒置（起止均填写且起始晚于结束）。 */
+export function isDateRangeInvalid(from, to) {
+  const f = String(from ?? '').trim()
+  const t = String(to ?? '').trim()
+  return Boolean(f && t && f > t)
+}
+
+/**
+ * 组装聊天记录搜索 / 筛选请求参数（空值省略）。
+ * filters: { keyword, filename, conversationId, senderId, type, from, to, beforeId, limit }
+ */
+export function buildSearchParams(filters = {}) {
+  const params = {}
+  const keyword = String(filters.keyword ?? '').trim()
+  if (keyword) params.keyword = keyword
+  const filename = String(filters.filename ?? '').trim()
+  if (filename) params.filename = filename
+  const conversationId = Number(filters.conversationId) || 0
+  if (conversationId > 0) params.conversation_id = conversationId
+  const senderId = Number(filters.senderId) || 0
+  if (senderId > 0) params.sender_id = senderId
+  const type = String(filters.type ?? '').trim()
+  if (type === 'text' || type === 'file') params.type = type
+  const from = toDateBoundary(filters.from, false)
+  if (from) params.from = from
+  const to = toDateBoundary(filters.to, true)
+  if (to) params.to = to
+  const beforeId = Number(filters.beforeId) || 0
+  if (beforeId > 0) params.before_id = beforeId
+  const limit = Number(filters.limit) || 0
+  if (limit > 0) params.limit = limit
+  return params
+}
+
+/** 用消息上下文替换当前消息流：保留尚未落库的本地待确认 / 失败消息（id=0）。 */
+export function applyMessageContext(existing = [], contextItems = []) {
+  const pending = (Array.isArray(existing) ? existing : []).filter((msg) => !(Number(msg?.id) > 0))
+  return mergeMessages(pending, Array.isArray(contextItems) ? contextItems : [])
+}
+
+/** 追加搜索结果并去重（按消息 id；翻页「加载更多」使用）。 */
+export function appendSearchResults(existing = [], incoming = []) {
+  const out = Array.isArray(existing) ? [...existing] : []
+  const seen = new Set(out.map((item) => Number(item?.message?.id)).filter(Boolean))
+  for (const item of Array.isArray(incoming) ? incoming : []) {
+    const id = Number(item?.message?.id)
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(item)
+  }
+  return out
+}
+
+/** 搜索结果时间展示：今年 MM-DD HH:mm / 跨年 YYYY-MM-DD HH:mm。 */
+export function formatSearchTime(value, now = dayjs()) {
+  if (!value) return ''
+  const d = dayjs(value)
+  if (!d.isValid()) return ''
+  const ref = dayjs(now)
+  return d.isSame(ref, 'year') ? d.format('MM-DD HH:mm') : d.format('YYYY-MM-DD HH:mm')
+}
